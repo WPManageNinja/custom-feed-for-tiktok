@@ -28,6 +28,12 @@ class Config
             $selectedAccounts = Arr::get($settings, 'source_settings.account_ids', [0 => $firstKey]);
         }
 
+        // A missing header account means the first feed account; an empty one means the user cleared it.
+        $headerAccount = $firstKey;
+        if (!empty($selectedAccounts) && is_array($selectedAccounts)) {
+            $headerAccount = (string) reset($selectedAccounts);
+        }
+
         $header_layout = Arr::get($settings, 'header_settings.header_layout', 'classic');
         if (!in_array($header_layout, array('classic', 'minimal'), true)) {
             $header_layout = 'classic';
@@ -79,7 +85,7 @@ class Config
                 'header_settings' => array(
                     'display_header'             => Arr::get($settings,'header_settings.display_header', 'true'),
                     'header_layout'              => $header_layout,
-                    'account_to_show'            => Arr::get($settings,'header_settings.account_to_show', $firstKey),
+                    'account_to_show'            => Arr::get($settings,'header_settings.account_to_show', $headerAccount),
                     'display_profile_photo'      => Arr::get($settings,'header_settings.display_profile_photo', 'true'),
                     'display_page_name'          => Arr::get($settings,'header_settings.display_page_name', 'true'),
                     'display_description'        => Arr::get($settings,'header_settings.display_description', 'true'),

@@ -70,8 +70,11 @@ class ShortcodeHandler
             'optimized_images' => Arr::get($global_settings, 'global_settings.optimized_images', 'false'),
             'has_gdpr' => Arr::get($advanceSettings, 'has_gdpr', "false")
         ];
-        $dp = $image_settings['optimized_images'] === 'true' ? Arr::get($settings, 'header.avatar.local_avatar') : Arr::get($settings, 'header.data.user.avatar_url');
-        $settings['header']['data']['user']['avatar_url'] = $dp;
+        // Writing avatar_url into missing header data would make header.php draw an empty header.
+        if (!empty(Arr::get($settings, 'header.data.user'))) {
+            $dp = $image_settings['optimized_images'] === 'true' ? Arr::get($settings, 'header.avatar.local_avatar') : Arr::get($settings, 'header.data.user.avatar_url');
+            $settings['header']['data']['user']['avatar_url'] = $dp;
+        }
 
         // Resize client-side when optimized images are on and some images aren't resized yet.
         $resizedImages = Arr::get($settings, 'dynamic.resize_data', []);

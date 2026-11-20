@@ -440,9 +440,10 @@ class TiktokFeed extends BaseFeed
         }
 
         $account = Arr::get($feed_settings, 'header_settings.account_to_show');
-        if(!empty($account)) {
-            $connectedSources = $this->getConnectedSourceList();
-            $connectedAccount = Arr::get($connectedSources, $account);
+        $connectedSources = !empty($account) ? $this->getConnectedSourceList() : [];
+        // A disconnected header account has no token to fetch with, so the header is skipped.
+        if(!empty($account) && !empty($connectedSources[$account])) {
+            $connectedAccount = $connectedSources[$account];
             $accessToken = $this->protector->decrypt($connectedAccount['access_token']) ?: $connectedAccount['access_token'];
             $accountDetails = $this->getAccountDetails($account, $accessToken);
             $has_account_error_code = Arr::get($connectedAccount, 'error_code');
