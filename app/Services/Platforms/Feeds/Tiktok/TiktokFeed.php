@@ -39,6 +39,8 @@ class TiktokFeed extends BaseFeed
     private $client_secret = '';
     private $redirect_uri = 'https://wpsocialninja.com/api/tiktok_callback';
     private $postId = null;
+    /** Set when a feed or header fetch stores new data, so the scheduled update knows to clear the page cache. */
+    private $storedNewData = false;
     
     protected $errorManager;
 
@@ -865,6 +867,7 @@ class TiktokFeed extends BaseFeed
                     $dataFormatted = $this->formatData($account_feeds['data']);
                     $account_feeds['data'] = $dataFormatted;
                     $this->cacheHandler->createCache($accountCacheName, $dataFormatted);
+                    $this->storedNewData = true;
 
                     $connectedSources = $this->getConnectedSourceList();
                     $errorMessage = Arr::get($connectedSources, $accountId.'.error_message', '');
@@ -1072,6 +1075,7 @@ class TiktokFeed extends BaseFeed
                 $connectedSources = $this->getConnectedSourceList();
                 $this->updateConnectedSourcesStatus($connectedSources, $accountId);
                 $this->cacheHandler->createCache($accountCacheName, $accountData);
+                $this->storedNewData = true;
             }
         }
 
@@ -1116,7 +1120,7 @@ class TiktokFeed extends BaseFeed
 
     public function updateCachedFeeds($caches)
     {
-        $this->cacheHandler->clearPageCaches($this->platform);
+        $this->storedNewData = false;
         foreach ($caches as $index => $cache) {
             $optionName = $cache['option_name'];
             $feed_type = '';
@@ -1201,6 +1205,11 @@ class TiktokFeed extends BaseFeed
                     $this->handleApiError($page_header_response, $sourceId);
                 }
             }
+        }
+
+        // After the new data is stored, or a page cached in between keeps the old feed.
+        if ($this->storedNewData) {
+            $this->cacheHandler->clearPageCaches($this->platform);
         }
     }
 
