@@ -75,11 +75,12 @@ class ShortcodeHandler
 
         // Resize client-side when optimized images are on and some images aren't resized yet.
         $resizedImages = Arr::get($settings, 'dynamic.resize_data', []);
-        if(Arr::get($image_settings, 'optimized_images', 'false') === 'true' && (count($resizedImages) < count($feeds) || $hasLatestPost)) {
+        $needsResizer = Arr::get($image_settings, 'optimized_images', 'false') === 'true' && (count($resizedImages) < count($feeds) || $hasLatestPost);
+        if ($needsResizer) {
             wp_enqueue_script('wpsr-image-resizer');
         }
 
-        if (Arr::get($image_settings, 'optimized_images', 'false') === 'true' || Arr::get($settings['feed_settings'], 'pagination_settings.pagination_type') != 'none' || Arr::get($settings['feed_settings'], 'post_settings.display_mode') === 'popup') {
+        if (TiktokTemplateHandler::needsPublicScript($settings['feed_settings'], $needsResizer)) {
             $shortcodeHandler->enqueueScripts();
         }
         do_action('wpsocialreviews/load_template_assets', $templateId); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound

@@ -158,4 +158,21 @@ class TiktokTemplateHandler
     {
         return (new TiktokFeed())->getTemplateMeta($template_meta);
     }
+
+    /**
+     * Whether a feed needs the public script: Load More, the popup, or the image resizer,
+     * which reads the params printed with it. Masonry and carousel load it through their layout hooks.
+     *
+     * @param array $feed_settings
+     * @param bool $needs_resizer
+     * @return bool
+     **/
+    public static function needsPublicScript($feed_settings, $needs_resizer)
+    {
+        if ($needs_resizer || Arr::get($feed_settings, 'pagination_settings.pagination_type') != 'none') {
+            return true;
+        }
+
+        return Arr::get($feed_settings, 'post_settings.display_mode') === 'popup';
+    }
 }
