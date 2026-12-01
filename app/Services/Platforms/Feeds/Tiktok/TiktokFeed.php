@@ -39,6 +39,8 @@ class TiktokFeed extends BaseFeed
     private $client_secret = '';
     private $redirect_uri = 'https://wpsocialninja.com/api/tiktok_callback';
     private $postId = null;
+    /** Set when a feed or header fetch stores new data, so the scheduled update knows to clear the page cache. */
+    private $storedNewData = false;
     
     protected $errorManager;
 
@@ -865,6 +867,7 @@ class TiktokFeed extends BaseFeed
                     $dataFormatted = $this->formatData($account_feeds['data']);
                     $account_feeds['data'] = $dataFormatted;
                     $this->cacheHandler->createCache($accountCacheName, $dataFormatted);
+                    $this->storedNewData = true;
 
                     $connectedSources = $this->getConnectedSourceList();
                     $errorMessage = Arr::get($connectedSources, $accountId.'.error_message', '');
@@ -1072,6 +1075,7 @@ class TiktokFeed extends BaseFeed
                 $connectedSources = $this->getConnectedSourceList();
                 $this->updateConnectedSourcesStatus($connectedSources, $accountId);
                 $this->cacheHandler->createCache($accountCacheName, $accountData);
+                $this->storedNewData = true;
             }
         }
 
@@ -1116,7 +1120,7 @@ class TiktokFeed extends BaseFeed
 
     public function updateCachedFeeds($caches)
     {
-        $updated = false;
+        $this->storedNewData = false;
         foreach ($caches as $index => $cache) {
             $optionName = $cache['option_name'];
             $feed_type = '';
@@ -1190,7 +1194,6 @@ class TiktokFeed extends BaseFeed
                     // For header cache, only update header details
                     $page_header_response = $this->getHeaderDetails($account, true);
                     $this->handleApiError($page_header_response, $sourceId);
-                    $updated = $this->isStoredResponse($page_header_response) || $updated;
                 } else {
                     // For feed caches, update both feed and header
                     $accountFeed = $this->getAccountFeed($account, $apiSettings, true);
@@ -1200,24 +1203,14 @@ class TiktokFeed extends BaseFeed
                     $account = Arr::get($this->getConnectedSourceList(), $sourceId, $account);
                     $page_header_response = $this->getHeaderDetails($account, true);
                     $this->handleApiError($page_header_response, $sourceId);
-                    $updated = $this->isStoredResponse($accountFeed) || $this->isStoredResponse($page_header_response) || $updated;
                 }
             }
         }
 
         // After the new data is stored, or a page cached in between keeps the old feed.
-        if ($updated) {
+        if ($this->storedNewData) {
             $this->cacheHandler->clearPageCaches($this->platform);
         }
-    }
-
-    /**
-     * TikTok answers every call with an error object; it only carries a message when the call failed.
-     */
-    private function isStoredResponse($response)
-    {
-        return !empty($response) && empty($response['error_message'])
-            && !Arr::get($response, 'error.message') && !Arr::get($response, 'error.error_message');
     }
 
     private function handleApiError($response, $sourceId)
