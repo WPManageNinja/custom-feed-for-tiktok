@@ -856,8 +856,9 @@ class TiktokFeed extends BaseFeed
                     $account_feeds['data']['videos'] = $this->feedData;
 
                     if (isset($account_feeds['data']['videos'])) {
+                        // Every video has the same author, so look the header up once, not once per video.
+                        $accountDetails = $this->getAccountDetails($accountId, $accessToken);
                         foreach ($account_feeds['data']['videos'] as &$feed) {
-                            $accountDetails = $this->getAccountDetails($accountId, $accessToken);
                             $feed['from']['avatar_url'] = Arr::get($accountDetails, 'data.user.avatar_url', '');
                             $feed['from']['display_name'] = Arr::get($accountDetails, 'data.user.display_name', '');
                             $feed['from']['profile_url'] = Arr::get($accountDetails, 'data.user.profile_deep_link', '');
@@ -1122,6 +1123,7 @@ class TiktokFeed extends BaseFeed
     public function updateCachedFeeds($caches)
     {
         $this->storedNewData = false;
+        $headerAccounts = [];
         foreach ($caches as $index => $cache) {
             $optionName = $cache['option_name'];
             $feed_type = '';
@@ -1190,22 +1192,25 @@ class TiktokFeed extends BaseFeed
 
             $connectedSources = $this->getConnectedSourceList();
             if (!empty($sourceId) && isset($connectedSources[$sourceId])) {
-                $account = $connectedSources[$sourceId];
-                if ($feed_type === 'header') {
-                    // For header cache, only update header details
-                    $page_header_response = $this->getHeaderDetails($account, true);
-                    $this->handleApiError($page_header_response, $sourceId);
-                } else {
-                    // For feed caches, update both feed and header
-                    $accountFeed = $this->getAccountFeed($account, $apiSettings, true);
+                $headerAccounts[$sourceId] = true;
+                if ($feed_type !== 'header') {
+                    $accountFeed = $this->getAccountFeed($connectedSources[$sourceId], $apiSettings, true);
                     $this->handleApiError($accountFeed, $sourceId);
-
-                    // The feed call may have refreshed and rotated the tokens: read the account again.
-                    $account = Arr::get($this->getConnectedSourceList(), $sourceId, $account);
-                    $page_header_response = $this->getHeaderDetails($account, true);
-                    $this->handleApiError($page_header_response, $sourceId);
                 }
             }
+        }
+
+        // One header request per account, after all its feeds: a successful feed clears the account's
+        // errors, so a header error recorded before it would be lost.
+        foreach (array_keys($headerAccounts) as $sourceId) {
+            // The feed calls may have refreshed and rotated the tokens: read the account again.
+            $connectedSources = $this->getConnectedSourceList();
+            if (empty($connectedSources[$sourceId])) {
+                continue;
+            }
+
+            $page_header_response = $this->getHeaderDetails($connectedSources[$sourceId], true);
+            $this->handleApiError($page_header_response, $sourceId);
         }
 
         // After the new data is stored, or a page cached in between keeps the old feed.
