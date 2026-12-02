@@ -1123,7 +1123,7 @@ class TiktokFeed extends BaseFeed
     public function updateCachedFeeds($caches)
     {
         $this->storedNewData = false;
-        $headerAccounts = [];
+        $headerResponses = [];
         foreach ($caches as $index => $cache) {
             $optionName = $cache['option_name'];
             $feed_type = '';
@@ -1192,25 +1192,23 @@ class TiktokFeed extends BaseFeed
 
             $connectedSources = $this->getConnectedSourceList();
             if (!empty($sourceId) && isset($connectedSources[$sourceId])) {
-                $headerAccounts[$sourceId] = true;
-                if ($feed_type !== 'header') {
+                // One header request per account, before its feeds: they copy the stored header into every video.
+                if (!array_key_exists($sourceId, $headerResponses)) {
+                    $headerResponses[$sourceId] = $this->getHeaderDetails($connectedSources[$sourceId], true);
+                    // The header request may have refreshed and rotated the tokens: read the account again.
+                    $connectedSources = $this->getConnectedSourceList();
+                }
+
+                if ($feed_type !== 'header' && isset($connectedSources[$sourceId])) {
                     $accountFeed = $this->getAccountFeed($connectedSources[$sourceId], $apiSettings, true);
                     $this->handleApiError($accountFeed, $sourceId);
                 }
             }
         }
 
-        // One header request per account, after all its feeds: a successful feed clears the account's
-        // errors, so a header error recorded before it would be lost.
-        foreach (array_keys($headerAccounts) as $sourceId) {
-            // The feed calls may have refreshed and rotated the tokens: read the account again.
-            $connectedSources = $this->getConnectedSourceList();
-            if (empty($connectedSources[$sourceId])) {
-                continue;
-            }
-
-            $page_header_response = $this->getHeaderDetails($connectedSources[$sourceId], true);
-            $this->handleApiError($page_header_response, $sourceId);
+        // Header errors go last: a successful feed clears the account's errors, so one recorded earlier would be lost.
+        foreach ($headerResponses as $sourceId => $headerResponse) {
+            $this->handleApiError($headerResponse, $sourceId);
         }
 
         // After the new data is stored, or a page cached in between keeps the old feed.
