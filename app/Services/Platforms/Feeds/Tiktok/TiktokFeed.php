@@ -855,7 +855,7 @@ class TiktokFeed extends BaseFeed
 
                     $account_feeds['data']['videos'] = $this->feedData;
 
-                    if (isset($account_feeds['data']['videos'])) {
+                    if (!empty($account_feeds['data']['videos'])) {
                         // Every video has the same author, so look the header up once, not once per video.
                         $accountDetails = $this->getAccountDetails($accountId, $accessToken);
                         foreach ($account_feeds['data']['videos'] as &$feed) {
