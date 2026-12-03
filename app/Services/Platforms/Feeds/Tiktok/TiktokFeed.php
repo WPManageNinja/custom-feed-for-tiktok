@@ -1073,7 +1073,16 @@ class TiktokFeed extends BaseFeed
             }
 
             if(Arr::get($accountData, 'response.code') === 200) {
-                $accountData = json_decode(wp_remote_retrieve_body($accountData), true);
+                $header = json_decode(wp_remote_retrieve_body($accountData), true);
+                // A 200 without a profile, such as a proxy's HTML page, must not replace the stored header.
+                if (!is_array($header) || empty(Arr::get($header, 'data.user'))) {
+                    return ['error' => [
+                        'code'    => 200,
+                        'message' => __('TikTok sent an unreadable reply for this account\'s profile. The next update will try again.', 'custom-feed-for-tiktok'),
+                    ]];
+                }
+
+                $accountData = $header;
                 $connectedSources = $this->getConnectedSourceList();
                 $this->updateConnectedSourcesStatus($connectedSources, $accountId);
                 $this->cacheHandler->createCache($accountCacheName, $accountData);
