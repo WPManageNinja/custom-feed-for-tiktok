@@ -524,6 +524,7 @@ class TiktokFeed extends BaseFeed
         $has_gdpr = Arr::get($advanceSettings, 'has_gdpr', "false");
         $items = $settings['dynamic']['items'] ?? [];
 
+        $localAvatars = [];
         foreach ($items as $index => $item) {
             $userAvatar = $item['user']['profile_image_url'] ?? null;
             $accountId = $item['user']['name'] ?? null;
@@ -531,7 +532,11 @@ class TiktokFeed extends BaseFeed
 
             $imageOptimizationHandler = new ImageOptimizationHandler($this->platform);
             if (method_exists($imageOptimizationHandler, 'maybeLocalHeader')) {
-                $local_avatar = $imageOptimizationHandler->maybeLocalHeader($accountId, $userAvatar, $global_settings, $headerMeta);
+                // A failed save is downloaded again on every call, so ask once per account, not once per post.
+                if (!array_key_exists((string) $accountId, $localAvatars)) {
+                    $localAvatars[(string) $accountId] = $imageOptimizationHandler->maybeLocalHeader($accountId, $userAvatar, $global_settings, $headerMeta);
+                }
+                $local_avatar = $localAvatars[(string) $accountId];
                 $avatar = $userAvatar;
                 if ($optimized_images == "true") {
                     // As on Instagram, TikTok's avatar stands in for a missing saved copy only while GDPR is off.
