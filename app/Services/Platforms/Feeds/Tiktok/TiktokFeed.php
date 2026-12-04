@@ -10,6 +10,7 @@ use WPSocialReviews\App\Services\Platforms\Feeds\CacheHandler;
 use WPSocialReviews\App\Services\Platforms\PlatformErrorManager;
 use WPSocialReviews\App\Services\Platforms\Feeds\Common\FeedFilters;
 use WPSocialReviews\App\Services\Platforms\ImageOptimizationHandler;
+use WPSocialReviews\App\Services\Platforms\MediaManager;
 use WPSocialReviews\App\Services\Platforms\PlatformData;
 use WPSocialReviews\Framework\Support\Arr;
 use WPSocialReviews\App\Services\Helper;
@@ -1121,12 +1122,30 @@ class TiktokFeed extends BaseFeed
         if (!$existsSettings) {
             $args = array(
                 'global_settings' => array(
-                    'expiration'    => 60*60*24,
-                    'caching_type'  => 'background'
+                    'expiration'       => 60*60*24,
+                    'caching_type'     => 'background',
+                    'optimized_images' => $this->coreShowsCoversUntilSaved() ? 'true' : 'false'
                 )
             );
             update_option($option_name, $args);
         }
+    }
+
+    /**
+     * Whether core shows TikTok's cover until the local copy is saved. Older cores hide an unsaved
+     * cover behind a placeholder, so with them a new connection keeps Optimize Images off.
+     *
+     * @return bool
+     */
+    protected function coreShowsCoversUntilSaved()
+    {
+        if (!method_exists(MediaManager::class, 'usesRemoteUntilLocal')) {
+            return false;
+        }
+
+        $mediaManager = new MediaManager([], ['optimized_images' => 'true', 'has_gdpr' => 'false'], 'full', $this->platform);
+
+        return $mediaManager->usesRemoteUntilLocal();
     }
 
     public function updateCachedFeeds($caches)
