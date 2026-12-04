@@ -72,7 +72,12 @@ class ShortcodeHandler
         ];
         // Writing avatar_url into missing header data would make header.php draw an empty header.
         if (!empty(Arr::get($settings, 'header.data.user'))) {
-            $dp = $image_settings['optimized_images'] === 'true' ? Arr::get($settings, 'header.avatar.local_avatar') : Arr::get($settings, 'header.data.user.avatar_url');
+            $dp = Arr::get($settings, 'header.data.user.avatar_url');
+            if ($image_settings['optimized_images'] === 'true') {
+                // As on Instagram, an avatar not saved yet comes from TikTok unless GDPR allows only local images.
+                $localAvatar = Arr::get($settings, 'header.avatar.local_avatar');
+                $dp = $localAvatar ?: ($image_settings['has_gdpr'] === 'true' ? '' : $dp);
+            }
             $settings['header']['data']['user']['avatar_url'] = $dp;
         }
 
