@@ -533,10 +533,12 @@ class TiktokFeed extends BaseFeed
             $imageOptimizationHandler = new ImageOptimizationHandler($this->platform);
             if (method_exists($imageOptimizationHandler, 'maybeLocalHeader')) {
                 // A failed save is downloaded again on every call, so ask once per account, not once per post.
-                if (!array_key_exists((string) $accountId, $localAvatars)) {
-                    $localAvatars[(string) $accountId] = $imageOptimizationHandler->maybeLocalHeader($accountId, $userAvatar, $global_settings, $headerMeta);
+                // Keyed by both arguments, so accounts that share a display name still each get a try.
+                $avatarKey = $accountId . '|' . $userAvatar;
+                if (!array_key_exists($avatarKey, $localAvatars)) {
+                    $localAvatars[$avatarKey] = $imageOptimizationHandler->maybeLocalHeader($accountId, $userAvatar, $global_settings, $headerMeta);
                 }
-                $local_avatar = $localAvatars[(string) $accountId];
+                $local_avatar = $localAvatars[$avatarKey];
                 $avatar = $userAvatar;
                 if ($optimized_images == "true") {
                     // As on Instagram, TikTok's avatar stands in for a missing saved copy only while GDPR is off.
