@@ -94,14 +94,57 @@ class TiktokTemplateHandler
         echo wp_kses_post($html);
     }
 
-    public function renderFeedMedia($feed = [], $template_meta = [])
+    public function renderFeedMedia($feed = [], $template_meta = [], $index = null)
     {
         $html = $this->loadView('public/feeds-templates/tiktok/elements/media', array(
             'feed'          => $feed,
             'template_meta' => $template_meta,
-            'image_settings' => $this->getGdprSettings()
+            'image_settings' => $this->getGdprSettings(),
+            'cover_attributes' => self::getCoverAttributes($index, $template_meta)
         ));
-        echo wp_kses_post($html);
+
+        // wp_kses_post() drops fetchpriority.
+        $allowed_html = wp_kses_allowed_html('post');
+        $allowed_html['img']['fetchpriority'] = true;
+        echo wp_kses($html, $allowed_html);
+    }
+
+    /**
+     * Loading hints for a cover. Pro templates 2–4 call this too.
+     *
+     * @param int|null $index The post's position in the whole feed. Null adds no loading hints.
+     * @param array $template_meta
+     * @return array Attribute name => value.
+     */
+    public static function getCoverAttributes($index = null, $template_meta = [])
+    {
+        // TikTok's API covers are 300×400. The tile CSS sizes the image, so these set only its shape.
+        $attributes = ['width' => '300', 'height' => '400'];
+
+        if (!is_numeric($index)) {
+            return $attributes;
+        }
+
+        $index = (int) $index;
+        $layout_type = Arr::get($template_meta, 'layout_type', 'grid');
+
+        if ($layout_type === 'carousel') {
+            $first_row = (int) Arr::get($template_meta, 'carousel_settings.responsive_slides_to_show.desktop', 3);
+        } else {
+            // Columns use a 12-part grid: a desktop column of 4 puts 3 posts in a row.
+            $desktop_column = (int) Arr::get($template_meta, 'responsive_column_number.desktop', 4);
+            $first_row = $desktop_column > 0 ? (int) floor(12 / $desktop_column) : 1;
+        }
+        $first_row = max(1, $first_row);
+
+        // Masonry tiles move when a late image loads. An explicit eager also stops WordPress lazy-loading the first row.
+        $attributes['loading'] = ($layout_type === 'masonry' || $index < $first_row) ? 'eager' : 'lazy';
+
+        if ($index === 0) {
+            $attributes['fetchpriority'] = 'high';
+        }
+
+        return $attributes;
     }
 
     public function renderFeedIcon($class = '')

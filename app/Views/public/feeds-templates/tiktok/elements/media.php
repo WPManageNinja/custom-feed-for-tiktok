@@ -26,6 +26,11 @@ $wpsr_tiktok_attrs = [
     'href'   =>  $wpsr_tiktok_display_mode !== 'none' ? 'href="'.esc_url($wpsr_tiktok_video_url).'"' : '',
 ];
 
+$wpsr_tiktok_cover_attrs = ''; // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
+foreach ((array) ($cover_attributes ?? []) as $wpsr_tiktok_attr_name => $wpsr_tiktok_attr_value) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
+    $wpsr_tiktok_cover_attrs .= ' ' . esc_attr($wpsr_tiktok_attr_name) . '="' . esc_attr($wpsr_tiktok_attr_value) . '"';
+}
+
 ?>
     <div class="wpsr-tt-post-media <?php echo esc_attr($wpsr_tiktok_animation_img_class); ?>">
     <?php if ($wpsr_tiktok_display_mode !== 'none'): ?>
@@ -33,7 +38,7 @@ $wpsr_tiktok_attrs = [
     <?php else: ?>
         <div class="wpsr-tiktok-feed-video-preview wpsr-tiktok-feed-video-playmode wpsr-feed-link ">
     <?php endif; ?>
-            <img class="<?php echo esc_attr($wpsr_tiktok_img_class); ?>" src="<?php echo esc_url($wpsr_tiktok_image_optimization === 'true' ? $wpsr_tiktok_media_url : $wpsr_tiktok_default_media); ?>" alt="<?php echo esc_attr($wpsr_tiktok_description); ?>"/>
+            <img class="<?php echo esc_attr($wpsr_tiktok_img_class); ?>" src="<?php echo esc_url($wpsr_tiktok_image_optimization === 'true' ? $wpsr_tiktok_media_url : $wpsr_tiktok_default_media); ?>" alt="<?php echo esc_attr($wpsr_tiktok_description); ?>"<?php Helper::printInternalString($wpsr_tiktok_cover_attrs); ?>/>
     <?php if ($wpsr_tiktok_display_mode !== 'none'): ?>
         </a>
     <?php else: ?>
