@@ -531,7 +531,12 @@ class TiktokFeed extends BaseFeed
             $imageOptimizationHandler = new ImageOptimizationHandler($this->platform);
             if (method_exists($imageOptimizationHandler, 'maybeLocalHeader')) {
                 $local_avatar = $imageOptimizationHandler->maybeLocalHeader($accountId, $userAvatar, $global_settings, $headerMeta);
-                $settings['dynamic']['items'][$index]['user_avatar'] = ($optimized_images == "true" && $local_avatar ) ? $local_avatar : $userAvatar;
+                $avatar = $userAvatar;
+                if ($optimized_images == "true") {
+                    // As on Instagram, TikTok's avatar stands in for a missing saved copy only while GDPR is off.
+                    $avatar = $local_avatar ?: ($has_gdpr === "true" ? '' : $userAvatar);
+                }
+                $settings['dynamic']['items'][$index]['user_avatar'] = $avatar;
             }
         }
 
@@ -1121,8 +1126,9 @@ class TiktokFeed extends BaseFeed
         if (!$existsSettings) {
             $args = array(
                 'global_settings' => array(
-                    'expiration'    => 60*60*24,
-                    'caching_type'  => 'background'
+                    'expiration'       => 60*60*24,
+                    'caching_type'     => 'background',
+                    'optimized_images' => 'true'
                 )
             );
             update_option($option_name, $args);
