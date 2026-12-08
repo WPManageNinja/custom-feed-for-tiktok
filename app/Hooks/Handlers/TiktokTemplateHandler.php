@@ -127,15 +127,20 @@ class TiktokTemplateHandler
 
         $index = (int) $index;
         $layout_type = Arr::get($template_meta, 'layout_type', 'grid');
+        // Same gate as template1.php: without Pro, a saved carousel renders as a grid.
+        if ($layout_type === 'carousel' && !defined('WPSOCIALREVIEWS_PRO')) {
+            $layout_type = 'grid';
+        }
 
         if ($layout_type === 'carousel') {
             $first_row = (int) Arr::get($template_meta, 'carousel_settings.responsive_slides_to_show.desktop', 3);
         } else {
-            // Columns use a 12-part grid: a desktop column of 4 puts 3 posts in a row.
-            $desktop_column = (int) Arr::get($template_meta, 'responsive_column_number.desktop', 4);
-            $first_row = $desktop_column > 0 ? (int) floor(12 / $desktop_column) : 1;
+            // Posts per row for each wpsr-col-* class. "5" and "1" are 20% and 10% wide, not 12-part columns.
+            $posts_per_row = ['12' => 1, '6' => 2, '5' => 5, '4' => 3, '3' => 4, '2' => 6, '1' => 10];
+            $desktop_column = (string) Arr::get($template_meta, 'responsive_column_number.desktop', '4');
+            $first_row = Arr::get($posts_per_row, $desktop_column, 1);
         }
-        $first_row = max(1, $first_row);
+        $first_row = max(1, (int) $first_row);
 
         // Masonry tiles move when a late image loads. An explicit eager also stops WordPress lazy-loading the first row.
         $attributes['loading'] = ($layout_type === 'masonry' || $index < $first_row) ? 'eager' : 'lazy';
