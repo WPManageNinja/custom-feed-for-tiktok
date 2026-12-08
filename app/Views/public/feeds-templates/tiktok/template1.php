@@ -57,7 +57,7 @@ if (!empty($feeds) && is_array($feeds)) {
                      *
                      * @hooked TiktokTemplateHandler::renderFeedMedia 10
                      * */
-                    do_action('custom_feed_for_tiktok/tiktok_feed_media', $wpsr_tiktok_feed, $template_meta);
+                    do_action('custom_feed_for_tiktok/tiktok_feed_media', $wpsr_tiktok_feed, $template_meta, $wpsr_tiktok_index, $sinceId);
 
                    if ($wpsr_tiktok_feed_type === 'user_feed') { ?>
                         <div class="wpsr-tiktok-feed-content-box">

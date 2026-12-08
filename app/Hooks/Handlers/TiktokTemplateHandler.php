@@ -94,14 +94,67 @@ class TiktokTemplateHandler
         echo wp_kses_post($html);
     }
 
-    public function renderFeedMedia($feed = [], $template_meta = [])
+    public function renderFeedMedia($feed = [], $template_meta = [], $index = null, $page_start = 0)
     {
         $html = $this->loadView('public/feeds-templates/tiktok/elements/media', array(
             'feed'          => $feed,
             'template_meta' => $template_meta,
-            'image_settings' => $this->getGdprSettings()
+            'image_settings' => $this->getGdprSettings(),
+            'cover_attributes' => self::getCoverAttributes($index, $template_meta, null, $page_start)
         ));
-        echo wp_kses_post($html);
+
+        // wp_kses_post() drops fetchpriority.
+        $allowed_html = wp_kses_allowed_html('post');
+        $allowed_html['img']['fetchpriority'] = true;
+        echo wp_kses($html, $allowed_html);
+    }
+
+    /**
+     * Loading hints for a cover. Pro templates 2–4 call this too.
+     *
+     * @param int|null $index The post's position in the whole feed. Null adds no loading hints.
+     * @param array $template_meta
+     * @param int|null $first_row Covers in the first desktop rows, for a template with its own layout. Null reads the layout settings.
+     * @param int $page_start Index of the first post on the rendered page. Above 0 means a load-more page.
+     * @return array Attribute name => value.
+     */
+    public static function getCoverAttributes($index = null, $template_meta = [], $first_row = null, $page_start = 0)
+    {
+        // TikTok's API covers are 300×400. The tile CSS sizes the image, so these set only its shape.
+        $attributes = ['width' => '300', 'height' => '400'];
+
+        if (!is_numeric($index)) {
+            return $attributes;
+        }
+
+        $index = (int) $index;
+        $layout_type = Arr::get($template_meta, 'layout_type', 'grid');
+        // Same gate as template1.php: without Pro, a saved carousel renders as a grid.
+        if ($layout_type === 'carousel' && !defined('WPSOCIALREVIEWS_PRO')) {
+            $layout_type = 'grid';
+        }
+
+        if (is_numeric($first_row)) {
+            $first_row = (int) $first_row;
+        } elseif ($layout_type === 'carousel') {
+            $first_row = (int) Arr::get($template_meta, 'carousel_settings.responsive_slides_to_show.desktop', 3);
+        } else {
+            // Posts per row for each wpsr-col-* class. "5" and "1" are 20% and 10% wide, not 12-part columns.
+            $posts_per_row = ['12' => 1, '6' => 2, '5' => 5, '4' => 3, '3' => 4, '2' => 6, '1' => 10];
+            $desktop_column = (string) Arr::get($template_meta, 'responsive_column_number.desktop', '4');
+            $first_row = Arr::get($posts_per_row, $desktop_column, 1);
+        }
+        $first_row = max(1, (int) $first_row);
+
+        // Masonry tiles move when a late image loads. An explicit eager also stops WordPress lazy-loading the first row.
+        $is_first_page = !is_numeric($page_start) || (int) $page_start <= 0;
+        $attributes['loading'] = ($layout_type === 'masonry' || ($is_first_page && $index < $first_row)) ? 'eager' : 'lazy';
+
+        if ($index === 0) {
+            $attributes['fetchpriority'] = 'high';
+        }
+
+        return $attributes;
     }
 
     public function renderFeedIcon($class = '')
