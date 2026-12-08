@@ -94,13 +94,13 @@ class TiktokTemplateHandler
         echo wp_kses_post($html);
     }
 
-    public function renderFeedMedia($feed = [], $template_meta = [], $index = null)
+    public function renderFeedMedia($feed = [], $template_meta = [], $index = null, $page_start = 0)
     {
         $html = $this->loadView('public/feeds-templates/tiktok/elements/media', array(
             'feed'          => $feed,
             'template_meta' => $template_meta,
             'image_settings' => $this->getGdprSettings(),
-            'cover_attributes' => self::getCoverAttributes($index, $template_meta)
+            'cover_attributes' => self::getCoverAttributes($index, $template_meta, null, $page_start)
         ));
 
         // wp_kses_post() drops fetchpriority.
@@ -115,9 +115,10 @@ class TiktokTemplateHandler
      * @param int|null $index The post's position in the whole feed. Null adds no loading hints.
      * @param array $template_meta
      * @param int|null $first_row Covers in the first desktop rows, for a template with its own layout. Null reads the layout settings.
+     * @param int $page_start Index of the first post on the rendered page. Above 0 means a load-more page.
      * @return array Attribute name => value.
      */
-    public static function getCoverAttributes($index = null, $template_meta = [], $first_row = null)
+    public static function getCoverAttributes($index = null, $template_meta = [], $first_row = null, $page_start = 0)
     {
         // TikTok's API covers are 300×400. The tile CSS sizes the image, so these set only its shape.
         $attributes = ['width' => '300', 'height' => '400'];
@@ -146,7 +147,8 @@ class TiktokTemplateHandler
         $first_row = max(1, (int) $first_row);
 
         // Masonry tiles move when a late image loads. An explicit eager also stops WordPress lazy-loading the first row.
-        $attributes['loading'] = ($layout_type === 'masonry' || $index < $first_row) ? 'eager' : 'lazy';
+        $is_first_page = !is_numeric($page_start) || (int) $page_start <= 0;
+        $attributes['loading'] = ($layout_type === 'masonry' || ($is_first_page && $index < $first_row)) ? 'eager' : 'lazy';
 
         if ($index === 0) {
             $attributes['fetchpriority'] = 'high';
