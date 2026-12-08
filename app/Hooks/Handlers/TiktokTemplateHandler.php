@@ -114,9 +114,10 @@ class TiktokTemplateHandler
      *
      * @param int|null $index The post's position in the whole feed. Null adds no loading hints.
      * @param array $template_meta
+     * @param int|null $first_row Covers in the first desktop rows, for a template with its own layout. Null reads the layout settings.
      * @return array Attribute name => value.
      */
-    public static function getCoverAttributes($index = null, $template_meta = [])
+    public static function getCoverAttributes($index = null, $template_meta = [], $first_row = null)
     {
         // TikTok's API covers are 300×400. The tile CSS sizes the image, so these set only its shape.
         $attributes = ['width' => '300', 'height' => '400'];
@@ -132,7 +133,9 @@ class TiktokTemplateHandler
             $layout_type = 'grid';
         }
 
-        if ($layout_type === 'carousel') {
+        if (is_numeric($first_row)) {
+            $first_row = (int) $first_row;
+        } elseif ($layout_type === 'carousel') {
             $first_row = (int) Arr::get($template_meta, 'carousel_settings.responsive_slides_to_show.desktop', 3);
         } else {
             // Posts per row for each wpsr-col-* class. "5" and "1" are 20% and 10% wide, not 12-part columns.
