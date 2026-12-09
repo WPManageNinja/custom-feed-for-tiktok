@@ -880,7 +880,7 @@ class TiktokFeed extends BaseFeed
 
                     $dataFormatted = $this->formatData($account_feeds['data']);
                     $account_feeds['data'] = $dataFormatted;
-                    $this->cacheHandler->createCache($accountCacheName, $dataFormatted);
+                    $this->cacheHandler->createCacheWithExpirationTime($accountCacheName, $dataFormatted, $this->cacheLifetime($dataFormatted));
                     $this->storedNewData = true;
 
                     $connectedSources = $this->getConnectedSourceList();
@@ -1097,12 +1097,39 @@ class TiktokFeed extends BaseFeed
                 $accountData = $header;
                 $connectedSources = $this->getConnectedSourceList();
                 $this->updateConnectedSourcesStatus($connectedSources, $accountId);
-                $this->cacheHandler->createCache($accountCacheName, $accountData);
+                $this->cacheHandler->createCacheWithExpirationTime($accountCacheName, $accountData, $this->cacheLifetime($accountData));
                 $this->storedNewData = true;
             }
         }
 
         return $accountData;
+    }
+
+    /**
+     * Seconds to keep $data. TikTok's signed image links stop working at x-expires, so the cache ends
+     * 2 hours before the earliest one: the hourly update then replaces them in time.
+     */
+    public function cacheLifetime($data)
+    {
+        $settings = get_option('wpsr_' . $this->platform . '_global_settings', false);
+        $lifetime = (int) Arr::get($settings, 'global_settings.expiration', 86400);
+
+        $earliestEnd = 0;
+        if (is_array($data)) {
+            array_walk_recursive($data, function ($value) use (&$earliestEnd) {
+                if (is_string($value) && preg_match('/[?&]x-expires=(\d+)/', $value, $match)) {
+                    $end = (int) $match[1];
+                    $earliestEnd = $earliestEnd ? min($earliestEnd, $end) : $end;
+                }
+            });
+        }
+
+        if (!$earliestEnd) {
+            return $lifetime;
+        }
+
+        // At least an hour, or links that end soon would make every hourly update call TikTok again.
+        return min($lifetime, max(HOUR_IN_SECONDS, $earliestEnd - time() - 2 * HOUR_IN_SECONDS));
     }
 
     public function getErrorMessage($response = [])
