@@ -981,7 +981,7 @@ class TiktokFeed extends BaseFeed
             return '';
         }
 
-        $scheme = wp_parse_url($url, PHP_URL_SCHEME);
+        $scheme = strtolower((string) wp_parse_url($url, PHP_URL_SCHEME));
         $host = strtolower((string) wp_parse_url($url, PHP_URL_HOST));
         if ($scheme !== 'https' || ($host !== 'tiktok.com' && substr($host, -11) !== '.tiktok.com')) {
             return '';
