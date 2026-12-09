@@ -783,7 +783,7 @@ class TiktokFeed extends BaseFeed
             $body_args = [];
 
             if($feedType === 'user_feed') {
-                $fields = 'video/list/?fields=id,title,video_description,duration,cover_image_url,embed_link,create_time';
+                $fields = 'video/list/?fields=id,title,video_description,duration,cover_image_url,embed_link,create_time,share_url';
                 $fields = apply_filters('custom_feed_for_tiktok/tiktok_video_api_details', $fields);
                 $fetchUrl = $this->remoteFetchUrl . $fields ;
                 $body_args = [
@@ -969,6 +969,27 @@ class TiktokFeed extends BaseFeed
         return $curMedia;
     }
 
+    /**
+     * The post's link on tiktok.com, as the API sends it, or '' when it is missing or not an https tiktok.com link.
+     *
+     * @param string $url share_url from the video list or video query.
+     * @return string
+     */
+    public static function formatShareUrl($url)
+    {
+        if (!is_string($url) || $url === '') {
+            return '';
+        }
+
+        $scheme = strtolower((string) wp_parse_url($url, PHP_URL_SCHEME));
+        $host = strtolower((string) wp_parse_url($url, PHP_URL_HOST));
+        if ($scheme !== 'https' || ($host !== 'tiktok.com' && substr($host, -11) !== '.tiktok.com')) {
+            return '';
+        }
+
+        return esc_url_raw($url, ['https']);
+    }
+
 //    public function getAppCredentials()
 //    {
 //        $settings = get_option('wpsr_' . $this->platform . '_global_settings');
@@ -1002,6 +1023,7 @@ class TiktokFeed extends BaseFeed
             $formattedUser = $this->getFormattedUser($user);
             $formattedVideos[$index]['id'] = Arr::get($video, 'id', '');
             $formattedVideos[$index]['user'] = $formattedUser;
+            $formattedVideos[$index]['share_url'] = static::formatShareUrl(Arr::get($video, 'share_url', ''));
 
             $formattedStatistics = $this->getFormattedStatistics($video);
             $formattedVideos[$index]['statistics'] = $formattedStatistics;
