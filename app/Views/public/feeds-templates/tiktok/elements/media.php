@@ -14,7 +14,7 @@ $wpsr_tiktok_display_mode = Arr::get($template_meta, 'post_settings.display_mode
 $wpsr_tiktok_media_url = Arr::get($feed, 'media_url', ''); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
 $wpsr_tiktok_default_media = Arr::get($feed, 'media.preview_image_url', ''); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
 $wpsr_tiktok_img_class = !empty($wpsr_tiktok_media_url) && strpos($wpsr_tiktok_media_url, 'placeholder') === false ? 'wpsr-tt-post-img wpsr-show' : 'wpsr-tt-post-img wpsr-hide'; // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
-$wpsr_tiktok_video_url = 'https://www.tiktok.com/@'.$wpsr_tiktok_user_name.'/video/'.$wpsr_tiktok_feed_id; // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
+$wpsr_tiktok_video_url = Arr::get($feed, 'share_url') ?: 'https://www.tiktok.com/@'.$wpsr_tiktok_user_name.'/video/'.$wpsr_tiktok_feed_id; // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
 $wpsr_tiktok_image_optimization = Arr::get($image_settings, 'optimized_images'); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
 $wpsr_tiktok_animation_img_class = $wpsr_tiktok_media_url && strpos($wpsr_tiktok_media_url, 'placeholder') !== false ? 'wpsr-animated-background' : ''; // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
 
