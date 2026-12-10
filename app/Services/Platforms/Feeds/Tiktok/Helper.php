@@ -51,11 +51,11 @@ class Helper
             return $escaped;
         }
 
-        // A URL is matched first so its #fragment is not a tag. It continues only on URL characters and paired (), so a
-        // closing ] } " > or emoji ends it and "[https://a.com]#tag" still links #tag. (?<!&) keeps &#039; whole.
+        // A URL is matched first so its #fragment is not a tag. It continues only on URL characters and paired () or [],
+        // so a closing ] } " > or emoji ends it and "[https://a.com]#tag" still links #tag. (?<!&) keeps &#039; whole.
         $urlChar = '(?:&amp;|[\p{L}\p{M}\p{N}\-._\~:\/?#@!$*+,;=%])';
         $linked = preg_replace_callback(
-            '~[A-Za-z]+://' . $urlChar . '+(?:\(' . $urlChar . '*\)' . $urlChar . '*)*|(?<!&)#([\p{L}\p{M}\p{N}_]+)~u',
+            '~[A-Za-z]+://' . $urlChar . '+(?:(?:\(' . $urlChar . '*\)|\[' . $urlChar . '*\])' . $urlChar . '*)*|(?<!&)#([\p{L}\p{M}\p{N}_]+)~u',
             static function ($match) {
                 if (!isset($match[1]) || $match[1] === '') {
                     return $match[0];
