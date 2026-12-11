@@ -8,8 +8,8 @@ Read this when working on TikTok feed types, multi-source aggregation, the Confi
 
 | File | Purpose |
 |------|---------|
-| `app/Services/Platforms/Feeds/Tiktok/TiktokFeed.php` | Core service — all feed logic (1213 lines) |
-| `app/Services/Platforms/Feeds/Tiktok/Config.php` | Settings normalizer — `formatTiktokConfig()` (1110 lines) |
+| `app/Services/Platforms/Feeds/Tiktok/TiktokFeed.php` | Core service — all feed logic |
+| `app/Services/Platforms/Feeds/Tiktok/Config.php` | Settings normalizer — `formatTiktokConfig()` |
 | `app/Services/Platforms/Feeds/Tiktok/Helper.php` | `getConnectedSourceList()`, credential lookup statics |
 | `app/Hooks/Handlers/TiktokTemplateHandler.php` | `getPaginatedFeedHtml()` for load-more AJAX |
 
@@ -186,7 +186,7 @@ This cron does NOT use `wp_schedule_event()` directly — verify in `PlatformHan
 
 ## Config::formatTiktokConfig() — Settings Normalizer
 
-`Config.php` (1110 lines) is the **single source of truth** for all template settings. It normalizes raw post meta into a structured PHP array with defaults for every setting.
+`Config.php` is the **single source of truth** for all template settings. It normalizes raw post meta into a structured PHP array with defaults for every setting.
 
 **How to add a new setting:**
 

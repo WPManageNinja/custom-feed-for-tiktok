@@ -27,7 +27,7 @@ This plugin is a **dependent extension** of WP Social Ninja. Always load the rel
 | File | When to read |
 |------|-------------|
 | `architecture.md` | Plugin structure, boot chain, constants, namespace, dependencies |
-| `workflow-tiktok-api.md` | TikTok Open API v2, OAuth via middleman, token lifecycle, endpoint field selectors |
+| `workflow-tiktok-api.md` | TikTok Open API v2, OAuth + token refresh via the wpsn-auth bridge (`RemoteAuth`), token lifecycle, endpoint field selectors |
 | `workflow-tiktok-feed.md` | Feed types (user/single video), multi-source aggregation, Config normalizer, formatData schema, pagination |
 | `workflow-tiktok-templates.md` | Template rendering pipeline (header/grid/footer), action hook elements, page builder integrations (Elementor, Oxygen, Beaver) |
 | `workflow-tiktok-bugfix.md` | TikTok-specific pitfalls, known bugs, security issues unique to this plugin |
@@ -49,7 +49,7 @@ This plugin is a **dependent extension** of WP Social Ninja. Always load the rel
   → workflow-tiktok-templates.md
 
 "TikTok OAuth not completing"
-  → workflow-tiktok-api.md (OAuth + middleman flow)
+  → workflow-tiktok-api.md (OAuth via `RemoteAuth` bridge)
 
 "Token keeps expiring too fast"
   → workflow-tiktok-api.md (maybeRefreshToken) +

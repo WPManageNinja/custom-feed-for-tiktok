@@ -14,39 +14,34 @@ Read this when working on TikTok API integration — OAuth flow, token managemen
 
 | Endpoint | Method | Purpose |
 |----------|--------|---------|
-| `https://open.tiktokapis.com/v2/oauth/token/` | POST | Exchange auth code OR refresh token |
+| `https://open.tiktokapis.com/v2/oauth/token/` | POST | Legacy auth-code exchange only (refresh goes through the bridge) |
 | `https://open.tiktokapis.com/v2/user/info/` | GET | Fetch account info (name, avatar, stats) |
 | `https://open.tiktokapis.com/v2/video/list/` | POST | Fetch paginated user video feed |
 
 All requests use `Authorization: Bearer {access_token}` header. Base URL stored in `TiktokFeed::$remoteFetchUrl`.
 
-## OAuth Architecture — Middleman Pattern
+## OAuth Architecture — wpsn-auth Bridge
 
-TikTok plugin does **NOT** handle OAuth directly with TikTok. It uses a middleman site:
+The plugin holds **no TikTok client secret**. Both connecting an account and refreshing its token go through WP Social Ninja's auth bridge, reached via core's `WPSocialReviews\App\Services\Platforms\RemoteAuth` (requires core >= `CUSTOM_FEED_FOR_TIKTOK_MIN_WPSR_VERSION`).
 
 ```
-Admin clicks "Connect TikTok Account"
+Admin clicks "Connect TikTok Account"  (core admin UI)
   │
   ▼
-Browser redirects → https://wpsocialninja.com/api/tiktok_callback
-  (WPManageNinja's central server — holds the real client_key + client_secret)
-  │
-  ├─ Middleman exchanges auth code with TikTok API
-  ├─ Middleman receives access_token + refresh_token
-  └─ Middleman redirects back to site with encrypted payload
-
-Back on WordPress site:
+wpsn-auth bridge runs the TikTok OAuth flow (holds client_key + client_secret)
   │
   ▼
-TiktokFeed::handleCredential($args)
-  ├─ Receives encrypted callback data
-  ├─ Decrypts payload (DataProtector)
-  └─ Calls saveVerificationConfigs($accessCode)
+Back on WordPress: core BaseFeed::consumeAuth → RemoteAuth::consumeAuth
+  │   (decrypts/claims the token from the bridge)
+  ▼
+TiktokFeed::persistAuthResult($result)
+  ├─ Rejects a result for another platform
+  └─ persistTokenConfig($token)
+       ├─ GET user/info/ with the new access_token
+       └─ Stores the account in wpsr_tiktok_connected_sources_config
 ```
 
-**Why middleman?** TikTok's OAuth requires a registered `redirect_uri`. To avoid exposing `client_secret` in the distributable plugin file, the secret lives only on wpsocialninja.com. The plugin's hardcoded `client_key` is a public identifier (not sensitive), but `client_secret` must never be in the plugin file.
-
-**Current security issue:** `TiktokFeed.php:28-30` still contains `$client_secret` hardcoded. This is a known issue flagged for remediation — the middleman approach should make the local secret unnecessary. **Do not add any new code that reads or uses `$client_secret` from the class property.** Route all OAuth through the middleman.
+`persistTokenConfig()` is shared with the legacy access-code path (`handleCredential()` → `saveVerificationConfigs()` → `getAccessToken()`). That legacy path still posts `client_key`/`client_secret` from class properties that are now empty strings, so it can't exchange a code anymore. **Do not put a secret back into the plugin or into a WordPress option**; new auth work goes through `RemoteAuth`.
 
 ## Token Storage
 
@@ -96,19 +91,21 @@ update_option('wpsr_tiktok_connected_sources_config', $allSources, 'no');
 OAuth callback received → access_token (expires in ~24h) + refresh_token (expires in ~1 year)
   │
   ▼
-TiktokFeed::saveVerificationConfigs()
+TiktokFeed::persistTokenConfig()
   ├─ Stores encrypted access_token
   ├─ Stores expiration_time = time() + expires_in
   └─ Stores refresh_expires_in
 
 Each API call → TiktokFeed::maybeRefreshToken($account)
-  ├─ if time() >= $account['expiration_time'] - 300:   (300s buffer)
+  ├─ The stored token wins over the caller's copy (it may predate a refresh)
+  ├─ if shouldRefreshToken(): expiration_time - 300 < now   (300s buffer)
   │   └─ refreshAccessToken($refreshToken, $openId)
-  │       ├─ POST /oauth/token/ with grant_type=refresh_token
-  │       ├─ Parse new access_token + expiration
-  │       ├─ Update option: encrypted access_token + new expiration_time
-  │       └─ Return updated account array
-  └─ else: return account as-is (token still valid)
+  │       ├─ RemoteAuth::refreshAuth('tiktok', 'feed', $refreshToken)   // bridge does the grant
+  │       ├─ WP_Error → store error_message/error_code on the source, keep current token
+  │       ├─ Success → encrypted access_token, ROTATED refresh_token (TikTok issues a new one
+  │       │            each refresh; always persist it), expiration_time = bridge created_at + expires_in
+  │       └─ Returns the new plain access_token string
+  └─ else: return the current decrypted access_token
 ```
 
 **Refresh token expiry:** Refresh tokens last ~1 year. When a refresh token expires, `refreshAccessToken()` returns an error and the account must be reconnected manually. `TiktokFeed` sets `has_critical_error = true` on the account and calls `PlatformErrorManager::saveError()`.
@@ -277,10 +274,11 @@ $allVideos = array_slice($allVideos, 0, $totalFeed);
 
 3. **Token refresh failing repeatedly:**
    - Check `refresh_token` in option — is it non-empty?
-   - Verify middleman site is reachable: `wp_remote_post('https://open.tiktokapis.com/v2/oauth/token/')`
+   - Check the source's stored `error_code`/`error_message` (written by `refreshAccessToken()` from the bridge's `WP_Error`)
+   - Confirm core has `RemoteAuth` (older core returns "Token refresh unavailable") and the bridge is reachable
    - Check `refresh_expires_in` — if 1-year refresh token expired, reconnect required
 
 4. **OAuth callback not completing:**
    - Check if `CUSTOM_FEED_FOR_TIKTOK_MAIN_FILE` is defined (plugin loaded)
-   - Verify `wp_social_reviews_loaded_v2` has fired before the callback reaches `handleCredential()`
-   - Check middleman site redirect URL matches the WordPress site URL exactly
+   - Verify `wp_social_reviews_loaded_v2` has fired before core's `consumeAuth` reaches `persistAuthResult()`
+   - Check `persistTokenConfig()` didn't throw (missing access_token, failed `user/info/` call)
