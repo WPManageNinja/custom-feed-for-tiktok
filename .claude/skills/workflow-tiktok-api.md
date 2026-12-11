@@ -108,51 +108,64 @@ Each API call → TiktokFeed::maybeRefreshToken($account)
   └─ else: return the current decrypted access_token
 ```
 
-**Refresh token expiry:** Refresh tokens last ~1 year. When a refresh token expires, `refreshAccessToken()` returns an error and the account must be reconnected manually. `TiktokFeed` sets `has_critical_error = true` on the account and calls `PlatformErrorManager::saveError()`.
+**Refresh token expiry:** Refresh tokens last ~1 year. When a refresh fails (e.g. the refresh token expired), `refreshAccessToken()` stores the bridge's `error_message`/`error_code` on the source and `maybeRefreshToken()` falls back to the current token; the account must be reconnected manually.
 
 ## API Call Pattern
 
-All TikTok API calls follow this pattern:
+Modeled on `TiktokFeed::getAccountFeed()`. There is no `getAccountById()`: read the account from the connected sources option.
 
 ```php
-// Step 1: Get and maybe-refresh token
-$account = $this->getAccountById($openId);        // from option
-$account = $this->maybeRefreshToken($account);    // auto-refresh if expiring
-$accessToken = DataProtector::decrypt($account['access_token']);
+// Step 1: Get the account and a usable access token
+$sources = Arr::get(get_option('wpsr_tiktok_connected_sources_config', []), 'sources', []);
+$account = Arr::get($sources, $openId, []);
 
-// Step 2: Make request
-$response = wp_remote_post('https://open.tiktokapis.com/v2/video/list/?fields=' . $fields, [
-    'headers' => [
-        'Authorization' => 'Bearer ' . $accessToken,
-        'Content-Type'  => 'application/json; charset=UTF-8',
-    ],
-    'body'    => json_encode(['max_count' => 20, 'cursor' => $cursor]),
-    'timeout' => 20,
-    'sslverify' => true,
+// maybeRefreshToken() takes ['access_token' => …, 'open_id' => …] and returns the
+// plain (decrypted) access token STRING, refreshed via RemoteAuth when it is about to expire.
+// It returns an ['error_message' => …] ARRAY when no refresh token is stored or the refresh fails.
+$tokenResult = $this->maybeRefreshToken([
+    'access_token' => Arr::get($account, 'access_token'),   // encrypted or plain; both are handled
+    'open_id'      => $openId,
 ]);
 
-// Step 3: Check for WP_Error (network failure)
+if (is_array($tokenResult)) {
+    return ['error_message' => Arr::get($tokenResult, 'error_message')];
+}
+$accessToken = $tokenResult;
+
+// Step 2: Make the request (makeRequest() adds the Bearer header and JSON-encodes the body)
+$fetchUrl = $this->remoteFetchUrl . 'video/list/?fields=id,title,video_description,duration,cover_image_url,embed_link,create_time';
+$response = $this->makeRequest($fetchUrl, $accessToken, ['max_count' => $perPage]);
+
+do_action('wpsocialreviews/tiktok_feed_api_connect_response', $response);
+
+// Step 3: Network failure
 if (is_wp_error($response)) {
-    PlatformErrorManager::saveError('tiktok', $response->get_error_message(), 'connection');
-    return ['items' => [], 'error_message' => $response->get_error_message()];
+    return ['error_message' => $response->get_error_message()];
 }
 
-// Step 4: Parse and check TikTok error structure
-$body = json_decode(wp_remote_retrieve_body($response), true);
-if (!empty($body['error']['code']) && $body['error']['code'] !== 'ok') {
-    $msg = $this->getErrorMessage($body);
-    PlatformErrorManager::saveError('tiktok', $msg, 'api');
-    // Check for permission revocation:
-    if ($body['error']['code'] === 'access_token_invalid') {
-        $this->handleAppPermissionError($openId, $body['error']['code']);
+// Step 4: TikTok error (non-200 HTTP status)
+if (Arr::get($response, 'response.code') !== 200) {
+    $errorCode = Arr::get($response, 'response.code');
+    $body = json_decode(wp_remote_retrieve_body($response), true);
+    $body['error']['code'] = $errorCode;
+
+    if ((new PlatformData('tiktok'))->isAppPermissionError($body)) {
+        do_action('wpsocialreviews/tiktok_feed_app_permission_revoked');
     }
-    return ['items' => [], 'error_message' => $msg];
+
+    return ['error' => [
+        'error_message' => $this->getErrorMessage($response),
+        'error_code'    => $errorCode,
+    ]];
 }
 
-// Step 5: Success — clear previous error
-PlatformErrorManager::clearError('tiktok', 'connection');
-do_action('wpsocialreviews/tiktok_feed_api_connect_response', $body);
+// Step 5: Success
+$data = json_decode(wp_remote_retrieve_body($response), true);
+$videos = Arr::get($data, 'data.videos', []);
+// Paginate with data.cursor while data.has_more is true.
 ```
+
+Account-level errors are written to the source by `addPlatformApiErrors($response, $connectedAccounts, $accountDetails)` (sets `error_message`, `error_code`, `has_critical_error` for 401, `has_app_permission_error`).
 
 ## TikTok Error Response Format
 
@@ -188,19 +201,16 @@ TikTok uses a non-standard error format (different from typical HTTP status code
 
 ## App Permission Revocation
 
-When TikTok revokes app permission (user removes app in TikTok settings):
+When TikTok revokes app permission (user removes app in TikTok settings), there is no dedicated handler method. Each call site (`persistTokenConfig()`, `getTemplateMeta()`, `getAccountFeed()`, `getAccountDetails()`) checks the decoded error itself:
 
 ```php
-// TiktokFeed::handleAppPermissionError($openId, $errorCode)
-$allSources = get_option('wpsr_tiktok_connected_sources_config', []);
-$allSources['sources'][$openId]['has_app_permission_error'] = true;
-$allSources['sources'][$openId]['has_critical_error'] = true;
-update_option('wpsr_tiktok_connected_sources_config', $allSources, 'no');
-
-PlatformErrorManager::saveError('tiktok', 'App permission revoked...', 'revoked');
-do_action('wpsocialreviews/tiktok_feed_app_permission_revoked', $openId);
-// PlatformData picks up this action to start the 7-day GDPR deletion window
+if (Arr::get($body, 'error.code') && (new PlatformData('tiktok'))->isAppPermissionError($body)) {
+    do_action('wpsocialreviews/tiktok_feed_app_permission_revoked');
+    // core's PlatformData picks this up to start the GDPR deletion window
+}
 ```
+
+The flags on the stored source (`has_app_permission_error`, `has_critical_error` for HTTP 401, `error_message`, `error_code`) are written by `addPlatformApiErrors()`.
 
 ## Video List API — Field Selectors
 
@@ -265,7 +275,7 @@ $allVideos = array_slice($allVideos, 0, $totalFeed);
    - Check `wpsr_tiktok_connected_sources_config` → is `access_token` set for the account?
    - Run `DataProtector::decrypt($account['access_token'])` — does it return a valid string or empty?
    - Check `expiration_time` — is it in the past? Token may have expired AND refresh failed.
-   - Check `PlatformErrorManager::getErrors('tiktok')` for stored error
+   - Check `(new PlatformErrorManager('tiktok'))->getErrors('tiktok')` for stored error
 
 2. **`encryption_error: true` on account:**
    - `DataProtector::decrypt()` returned false on the stored token

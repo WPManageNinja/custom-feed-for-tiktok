@@ -65,34 +65,36 @@ apply_filters('wpsocialreviews/get_template_meta', $meta, $postId)
 When multiple TikTok accounts are selected (`selected_accounts` array in feed settings):
 
 ```php
-// TiktokFeed::getMultipleFeeds($apiSettings)
-$allItems = [];
-$errorMessage = '';
+// TiktokFeed::getMultipleFeeds($apiSettings), simplified
+$connectedAccounts = $this->getConnectedSourceList();   // keyed by open_id
+$multiple_feeds = [];
+$cacheData = [];
 
-foreach ($apiSettings['selected_accounts'] as $openId) {
-    $account = $this->getAccountById($openId);
-    if (!$account) continue;
-
-    $result = $this->getAccountFeed($account, $apiSettings, $cacheKey);
-    if (!empty($result['error_message'])) {
-        $errorMessage = $result['error_message'];  // Last error wins
+foreach (Arr::get($apiSettings, 'selected_accounts') as $id) {
+    if (!isset($connectedAccounts[$id])) {
+        $error_message = /* "account (%s) was deleted, reconnect it" */;
         continue;
     }
-    $allItems = array_merge($allItems, $result['items']);
+
+    $feed = $this->getAccountFeed($connectedAccounts[$id], $apiSettings);
+    if (isset($feed['error'])) {
+        // Fall back to the account's last cached feed
+        $cacheData = $this->cacheHandler->getFeedCache('user_feed_id_' . $id);
+        $error_message = $feed['error']['error_message'];   // last error wins
+        continue;
+    }
+    if (!empty($feed['videos'])) {
+        $multiple_feeds[] = $feed['videos'];
+    }
 }
 
-// After merge — apply sort order across all accounts
-if ($apiSettings['post_order'] === 'descending') {
-    usort($allItems, fn($a, $b) => $b['created_at'] <=> $a['created_at']);
-} else {
-    usort($allItems, fn($a, $b) => $a['created_at'] <=> $b['created_at']);
-}
-
-// Trim to total requested count
-$allItems = array_slice($allItems, 0, $apiSettings['feed_count']);
+// Merged in selected_accounts order, plus any cached fallback
+return ['items' => array_merge(...$multiple_feeds, $cacheData), 'error_message' => $error_message ?? ''];
 ```
 
-**Important:** Each account fetches its own full `feed_count` from the API. After merging, items are sorted and trimmed. This means account A may contribute 8 items while account B contributes 2, depending on recency. The `selected_accounts` order does not affect final ordering — only `post_order` and `created_at` timestamps do.
+Sorting, `post_order`, keyword include/exclude and the final count are applied later, in `getTemplateMeta()`, by core's `FeedFilters::filterFeedResponse()`.
+
+**Important:** Each account fetches up to its own full `feed_count` from the API (`getAccountFeed()` trims to it). After merging, `FeedFilters` sorts and trims. This means account A may contribute 8 items while account B contributes 2, depending on recency. The `selected_accounts` order does not affect final ordering — only `post_order` and `created_at` timestamps do.
 
 **Free vs Pro feed count limit:**
 ```php
@@ -279,7 +281,7 @@ To serve TikTok feeds under GDPR:
 2. **Multi-source feed shows items from only one account:**
    - Check `selected_accounts` array in template config has multiple `open_id` values
    - Check each account's cache independently: `CacheHandler::getCache('tiktok', $openId, $cacheKey)`
-   - One account may have a token error — check `PlatformErrorManager::getErrors('tiktok')`
+   - One account may have a token error — check `(new PlatformErrorManager('tiktok'))->getErrors('tiktok')`
 
 3. **Items sorted incorrectly:**
    - `created_at` is Unix timestamp integer — ensure `formatData()` isn't converting to string
