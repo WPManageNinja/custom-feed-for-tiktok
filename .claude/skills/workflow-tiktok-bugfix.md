@@ -6,25 +6,9 @@ Read this before fixing any TikTok-specific bug. Covers known issues, fixed bugs
 
 ## Known Security Issues (Unresolved)
 
-### CRITICAL-01 — Hardcoded OAuth Client Secret
-
-**Location:** `app/Services/Platforms/Feeds/Tiktok/TiktokFeed.php:28-30`
-
-```php
-private $client_key    = 'aw4cddbhcvsbl34m';
-private $client_secret = 'IV2QhJ7nxhvEthCI2QqZTTPpoNZOPZB6';
-private $redirect_uri  = 'https://wpsocialninja.com/api/tiktok_callback';
-```
-
-**Risk:** `client_secret` is in the distributable plugin file. Anyone with file system access can extract it and impersonate the OAuth application.
-
-**Intended fix:** The middleman site (`wpsocialninja.com`) should handle all secret usage server-side. The local `$client_secret` property should be unused. **Do not write new code that reads `$this->client_secret`.** If you find a code path calling the local secret, route it through the middleman instead.
-
-**Do not commit a "fix" that moves the secret to a WordPress option** — that is equally insecure. The secret belongs only on the middleman server.
-
 ### MEDIUM-01 — Refresh Token Stored Unencrypted
 
-**Location:** `TiktokFeed.php:157, 270` — `saveVerificationConfigs()` and `refreshAccessToken()`
+**Location:** `TiktokFeed.php` — `persistTokenConfig()` and `refreshAccessToken()`
 
 ```php
 // Current (insecure):
@@ -44,6 +28,14 @@ $refreshToken = DataProtector::decrypt($account['refresh_token']);
 ---
 
 ## Recently Fixed Bugs (DO NOT reintroduce)
+
+### FIX-00 — OAuth Client Secret Removed From the Plugin
+
+**Commit:** `0907430` (token refresh via wpsn-auth bridge) | **Location:** `TiktokFeed.php` — `$client_key`/`$client_secret`
+
+The TikTok client secret used to be hardcoded in `TiktokFeed.php`. It now lives only on the wpsn-auth bridge: the properties are empty strings, and connect/refresh go through core's `RemoteAuth`.
+
+**Rule:** Never add a client secret to this plugin, and don't "fix" auth by storing one in a WordPress option. Route auth work through `RemoteAuth`.
 
 ### FIX-01 — PHP 7.4 Fatal Error (`str_contains` → `strpos`)
 
@@ -72,7 +64,7 @@ if (strpos($media_url, 'placeholder') !== false) {  // PHP 7.4 compatible
 
 ### FIX-03 — Author Name Config Mismapping
 
-**PR:** #6 | **Location:** `Config.php:63` and `elements/author-name.php:8`
+**PR:** #6 | **Location:** `Config.php` (`post_settings.display_author_name`) and `elements/author-name.php:8`
 
 **Was:**
 ```php
@@ -90,7 +82,7 @@ if (strpos($media_url, 'placeholder') !== false) {  // PHP 7.4 compatible
 
 ### FIX-04 — Oxygen Widget Fallback Broken
 
-**PR:** #7 | **Location:** `app/Services/Widgets/Oxygen/OxygenWidget.php:451`
+**PR:** #7 | **Location:** `app/Services/Widgets/Oxygen/TikTokWidget.php:451`
 
 **Was:**
 ```php
@@ -214,7 +206,7 @@ usort($items, fn($a, $b) => strcmp($b['created_at'], $a['created_at']));
 
 Apply in addition to the core plugin security checklist (`workflow-bugfix.md`):
 
-- [ ] No new code reads `$this->client_secret` — all OAuth goes through middleman
+- [ ] No client secret in the plugin or in options — all OAuth goes through `RemoteAuth` (wpsn-auth bridge)
 - [ ] `refresh_token` wrapped in `DataProtector::encrypt()` on write, `decrypt()` on read
 - [ ] `access_token` always decrypted via `DataProtector::decrypt()` before API use — never stored or logged in plaintext
 - [ ] `open_id` values from user input: `sanitize_text_field()` — never used in SQL without sanitization

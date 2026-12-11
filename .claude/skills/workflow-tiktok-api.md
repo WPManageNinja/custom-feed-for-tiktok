@@ -14,39 +14,34 @@ Read this when working on TikTok API integration — OAuth flow, token managemen
 
 | Endpoint | Method | Purpose |
 |----------|--------|---------|
-| `https://open.tiktokapis.com/v2/oauth/token/` | POST | Exchange auth code OR refresh token |
+| `https://open.tiktokapis.com/v2/oauth/token/` | POST | Legacy auth-code exchange only (refresh goes through the bridge) |
 | `https://open.tiktokapis.com/v2/user/info/` | GET | Fetch account info (name, avatar, stats) |
 | `https://open.tiktokapis.com/v2/video/list/` | POST | Fetch paginated user video feed |
 
 All requests use `Authorization: Bearer {access_token}` header. Base URL stored in `TiktokFeed::$remoteFetchUrl`.
 
-## OAuth Architecture — Middleman Pattern
+## OAuth Architecture — wpsn-auth Bridge
 
-TikTok plugin does **NOT** handle OAuth directly with TikTok. It uses a middleman site:
+The plugin holds **no TikTok client secret**. Both connecting an account and refreshing its token go through WP Social Ninja's auth bridge, reached via core's `WPSocialReviews\App\Services\Platforms\RemoteAuth` (requires core >= `CUSTOM_FEED_FOR_TIKTOK_MIN_WPSR_VERSION`).
 
 ```
-Admin clicks "Connect TikTok Account"
+Admin clicks "Connect TikTok Account"  (core admin UI)
   │
   ▼
-Browser redirects → https://wpsocialninja.com/api/tiktok_callback
-  (WPManageNinja's central server — holds the real client_key + client_secret)
-  │
-  ├─ Middleman exchanges auth code with TikTok API
-  ├─ Middleman receives access_token + refresh_token
-  └─ Middleman redirects back to site with encrypted payload
-
-Back on WordPress site:
+wpsn-auth bridge runs the TikTok OAuth flow (holds client_key + client_secret)
   │
   ▼
-TiktokFeed::handleCredential($args)
-  ├─ Receives encrypted callback data
-  ├─ Decrypts payload (DataProtector)
-  └─ Calls saveVerificationConfigs($accessCode)
+Back on WordPress: core BaseFeed::consumeAuth → RemoteAuth::consumeAuth
+  │   (decrypts/claims the token from the bridge)
+  ▼
+TiktokFeed::persistAuthResult($result)
+  ├─ Rejects a result for another platform
+  └─ persistTokenConfig($token)
+       ├─ GET user/info/ with the new access_token
+       └─ Stores the account in wpsr_tiktok_connected_sources_config
 ```
 
-**Why middleman?** TikTok's OAuth requires a registered `redirect_uri`. To avoid exposing `client_secret` in the distributable plugin file, the secret lives only on wpsocialninja.com. The plugin's hardcoded `client_key` is a public identifier (not sensitive), but `client_secret` must never be in the plugin file.
-
-**Current security issue:** `TiktokFeed.php:28-30` still contains `$client_secret` hardcoded. This is a known issue flagged for remediation — the middleman approach should make the local secret unnecessary. **Do not add any new code that reads or uses `$client_secret` from the class property.** Route all OAuth through the middleman.
+`persistTokenConfig()` is shared with the legacy access-code path (`handleCredential()` → `saveVerificationConfigs()` → `getAccessToken()`). That legacy path still posts `client_key`/`client_secret` from class properties that are now empty strings, so it can't exchange a code anymore. **Do not put a secret back into the plugin or into a WordPress option**; new auth work goes through `RemoteAuth`.
 
 ## Token Storage
 
@@ -96,66 +91,81 @@ update_option('wpsr_tiktok_connected_sources_config', $allSources, 'no');
 OAuth callback received → access_token (expires in ~24h) + refresh_token (expires in ~1 year)
   │
   ▼
-TiktokFeed::saveVerificationConfigs()
+TiktokFeed::persistTokenConfig()
   ├─ Stores encrypted access_token
   ├─ Stores expiration_time = time() + expires_in
   └─ Stores refresh_expires_in
 
 Each API call → TiktokFeed::maybeRefreshToken($account)
-  ├─ if time() >= $account['expiration_time'] - 300:   (300s buffer)
+  ├─ The stored token wins over the caller's copy (it may predate a refresh)
+  ├─ if shouldRefreshToken(): expiration_time - 300 < now   (300s buffer)
   │   └─ refreshAccessToken($refreshToken, $openId)
-  │       ├─ POST /oauth/token/ with grant_type=refresh_token
-  │       ├─ Parse new access_token + expiration
-  │       ├─ Update option: encrypted access_token + new expiration_time
-  │       └─ Return updated account array
-  └─ else: return account as-is (token still valid)
+  │       ├─ RemoteAuth::refreshAuth('tiktok', 'feed', $refreshToken)   // bridge does the grant
+  │       ├─ WP_Error → store error_message/error_code on the source, keep current token
+  │       ├─ Success → encrypted access_token, ROTATED refresh_token (TikTok issues a new one
+  │       │            each refresh; always persist it), expiration_time = bridge created_at + expires_in
+  │       └─ Returns the new plain access_token string
+  └─ else: return the current decrypted access_token
 ```
 
-**Refresh token expiry:** Refresh tokens last ~1 year. When a refresh token expires, `refreshAccessToken()` returns an error and the account must be reconnected manually. `TiktokFeed` sets `has_critical_error = true` on the account and calls `PlatformErrorManager::saveError()`.
+**Refresh token expiry:** Refresh tokens last ~1 year. When a refresh fails (e.g. the refresh token expired), `refreshAccessToken()` stores the bridge's `error_message`/`error_code` on the source and `maybeRefreshToken()` falls back to the current token; the account must be reconnected manually.
 
 ## API Call Pattern
 
-All TikTok API calls follow this pattern:
+Modeled on `TiktokFeed::getAccountFeed()`. There is no `getAccountById()`: read the account from the connected sources option.
 
 ```php
-// Step 1: Get and maybe-refresh token
-$account = $this->getAccountById($openId);        // from option
-$account = $this->maybeRefreshToken($account);    // auto-refresh if expiring
-$accessToken = DataProtector::decrypt($account['access_token']);
+// Step 1: Get the account and a usable access token
+$sources = Arr::get(get_option('wpsr_tiktok_connected_sources_config', []), 'sources', []);
+$account = Arr::get($sources, $openId, []);
 
-// Step 2: Make request
-$response = wp_remote_post('https://open.tiktokapis.com/v2/video/list/?fields=' . $fields, [
-    'headers' => [
-        'Authorization' => 'Bearer ' . $accessToken,
-        'Content-Type'  => 'application/json; charset=UTF-8',
-    ],
-    'body'    => json_encode(['max_count' => 20, 'cursor' => $cursor]),
-    'timeout' => 20,
-    'sslverify' => true,
+// maybeRefreshToken() takes ['access_token' => …, 'open_id' => …] and returns the
+// plain (decrypted) access token STRING, refreshed via RemoteAuth when it is about to expire.
+// It returns an ['error_message' => …] ARRAY when no refresh token is stored or the refresh fails.
+$tokenResult = $this->maybeRefreshToken([
+    'access_token' => Arr::get($account, 'access_token'),   // encrypted or plain; both are handled
+    'open_id'      => $openId,
 ]);
 
-// Step 3: Check for WP_Error (network failure)
+if (is_array($tokenResult)) {
+    return ['error_message' => Arr::get($tokenResult, 'error_message')];
+}
+$accessToken = $tokenResult;
+
+// Step 2: Make the request (makeRequest() adds the Bearer header and JSON-encodes the body)
+$fetchUrl = $this->remoteFetchUrl . 'video/list/?fields=id,title,video_description,duration,cover_image_url,embed_link,create_time';
+$response = $this->makeRequest($fetchUrl, $accessToken, ['max_count' => $perPage]);
+
+do_action('wpsocialreviews/tiktok_feed_api_connect_response', $response);
+
+// Step 3: Network failure
 if (is_wp_error($response)) {
-    PlatformErrorManager::saveError('tiktok', $response->get_error_message(), 'connection');
-    return ['items' => [], 'error_message' => $response->get_error_message()];
+    return ['error_message' => $response->get_error_message()];
 }
 
-// Step 4: Parse and check TikTok error structure
-$body = json_decode(wp_remote_retrieve_body($response), true);
-if (!empty($body['error']['code']) && $body['error']['code'] !== 'ok') {
-    $msg = $this->getErrorMessage($body);
-    PlatformErrorManager::saveError('tiktok', $msg, 'api');
-    // Check for permission revocation:
-    if ($body['error']['code'] === 'access_token_invalid') {
-        $this->handleAppPermissionError($openId, $body['error']['code']);
+// Step 4: TikTok error (non-200 HTTP status)
+if (Arr::get($response, 'response.code') !== 200) {
+    $errorCode = Arr::get($response, 'response.code');
+    $body = json_decode(wp_remote_retrieve_body($response), true);
+    $body['error']['code'] = $errorCode;
+
+    if ((new PlatformData('tiktok'))->isAppPermissionError($body)) {
+        do_action('wpsocialreviews/tiktok_feed_app_permission_revoked');
     }
-    return ['items' => [], 'error_message' => $msg];
+
+    return ['error' => [
+        'error_message' => $this->getErrorMessage($response),
+        'error_code'    => $errorCode,
+    ]];
 }
 
-// Step 5: Success — clear previous error
-PlatformErrorManager::clearError('tiktok', 'connection');
-do_action('wpsocialreviews/tiktok_feed_api_connect_response', $body);
+// Step 5: Success
+$data = json_decode(wp_remote_retrieve_body($response), true);
+$videos = Arr::get($data, 'data.videos', []);
+// Paginate with data.cursor while data.has_more is true.
 ```
+
+Account-level errors are written to the source by `addPlatformApiErrors($response, $connectedAccounts, $accountDetails)` (sets `error_message`, `error_code`, `has_critical_error` for 401, `has_app_permission_error`).
 
 ## TikTok Error Response Format
 
@@ -191,19 +201,16 @@ TikTok uses a non-standard error format (different from typical HTTP status code
 
 ## App Permission Revocation
 
-When TikTok revokes app permission (user removes app in TikTok settings):
+When TikTok revokes app permission (user removes app in TikTok settings), there is no dedicated handler method. Each call site (`persistTokenConfig()`, `getTemplateMeta()`, `getAccountFeed()`, `getAccountDetails()`) checks the decoded error itself:
 
 ```php
-// TiktokFeed::handleAppPermissionError($openId, $errorCode)
-$allSources = get_option('wpsr_tiktok_connected_sources_config', []);
-$allSources['sources'][$openId]['has_app_permission_error'] = true;
-$allSources['sources'][$openId]['has_critical_error'] = true;
-update_option('wpsr_tiktok_connected_sources_config', $allSources, 'no');
-
-PlatformErrorManager::saveError('tiktok', 'App permission revoked...', 'revoked');
-do_action('wpsocialreviews/tiktok_feed_app_permission_revoked', $openId);
-// PlatformData picks up this action to start the 7-day GDPR deletion window
+if (Arr::get($body, 'error.code') && (new PlatformData('tiktok'))->isAppPermissionError($body)) {
+    do_action('wpsocialreviews/tiktok_feed_app_permission_revoked');
+    // core's PlatformData picks this up to start the GDPR deletion window
+}
 ```
+
+The flags on the stored source (`has_app_permission_error`, `has_critical_error` for HTTP 401, `error_message`, `error_code`) are written by `addPlatformApiErrors()`.
 
 ## Video List API — Field Selectors
 
@@ -268,7 +275,7 @@ $allVideos = array_slice($allVideos, 0, $totalFeed);
    - Check `wpsr_tiktok_connected_sources_config` → is `access_token` set for the account?
    - Run `DataProtector::decrypt($account['access_token'])` — does it return a valid string or empty?
    - Check `expiration_time` — is it in the past? Token may have expired AND refresh failed.
-   - Check `PlatformErrorManager::getErrors('tiktok')` for stored error
+   - Check `(new PlatformErrorManager('tiktok'))->getErrors('tiktok')` for stored error
 
 2. **`encryption_error: true` on account:**
    - `DataProtector::decrypt()` returned false on the stored token
@@ -277,10 +284,11 @@ $allVideos = array_slice($allVideos, 0, $totalFeed);
 
 3. **Token refresh failing repeatedly:**
    - Check `refresh_token` in option — is it non-empty?
-   - Verify middleman site is reachable: `wp_remote_post('https://open.tiktokapis.com/v2/oauth/token/')`
+   - Check the source's stored `error_code`/`error_message` (written by `refreshAccessToken()` from the bridge's `WP_Error`)
+   - Confirm core has `RemoteAuth` (older core returns "Token refresh unavailable") and the bridge is reachable
    - Check `refresh_expires_in` — if 1-year refresh token expired, reconnect required
 
 4. **OAuth callback not completing:**
    - Check if `CUSTOM_FEED_FOR_TIKTOK_MAIN_FILE` is defined (plugin loaded)
-   - Verify `wp_social_reviews_loaded_v2` has fired before the callback reaches `handleCredential()`
-   - Check middleman site redirect URL matches the WordPress site URL exactly
+   - Verify `wp_social_reviews_loaded_v2` has fired before core's `consumeAuth` reaches `persistAuthResult()`
+   - Check `persistTokenConfig()` didn't throw (missing access_token, failed `user/info/` call)
