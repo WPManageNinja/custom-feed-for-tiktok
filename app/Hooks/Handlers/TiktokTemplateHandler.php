@@ -110,7 +110,17 @@ class TiktokTemplateHandler
     }
 
     /**
-     * Loading hints for a cover. Pro templates 2–4 call this too.
+     * Prints the cover's loading hints inside its <img> tag. Pro templates 2–4 fire this action.
+     */
+    public function renderCoverAttributes($index = null, $template_meta = [], $first_row = null, $page_start = 0)
+    {
+        foreach (self::getCoverAttributes($index, $template_meta, $first_row, $page_start) as $name => $value) {
+            echo ' ' . esc_attr($name) . '="' . esc_attr($value) . '"';
+        }
+    }
+
+    /**
+     * Loading hints for a cover.
      *
      * @param int|null $index The post's position in the whole feed. Null adds no loading hints.
      * @param array $template_meta
