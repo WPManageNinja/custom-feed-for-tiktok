@@ -1133,7 +1133,7 @@ class TiktokFeed extends BaseFeed
         if (!$existsSettings) {
             $args = array(
                 'global_settings' => array(
-                    'expiration'       => 60*60*24,
+                    'expiration'       => 60*60*6,
                     'caching_type'     => 'background',
                     'optimized_images' => 'true'
                 )
