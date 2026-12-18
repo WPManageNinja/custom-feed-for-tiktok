@@ -96,17 +96,30 @@ TiktokFeed::persistTokenConfig()
   ├─ Stores expiration_time = time() + expires_in
   └─ Stores refresh_expires_in
 
-Each API call → TiktokFeed::maybeRefreshToken($account)
+Hourly cron (wpsr_tiktok_feed_update) → TiktokFeed::doCronEvent()
+  ├─ refreshTokensDueSoon(): maybeRefreshToken($account, TOKEN_REFRESH_AHEAD) for every account (2 h window)
+  └─ parent::doCronEvent(): refetch the expired caches (updateCachedFeeds)
+
+A TikTok API call → TiktokFeed::maybeRefreshToken($account, $refreshAhead = TOKEN_REFRESH_BUFFER)   (5 min)
   ├─ The stored token wins over the caller's copy (it may predate a refresh)
-  ├─ if shouldRefreshToken(): expiration_time - 300 < now   (300s buffer)
-  │   └─ refreshAccessToken($refreshToken, $openId)
-  │       ├─ RemoteAuth::refreshAuth('tiktok', 'feed', $refreshToken)   // bridge does the grant
-  │       ├─ WP_Error → store error_message/error_code on the source, keep current token
-  │       ├─ Success → encrypted access_token, ROTATED refresh_token (TikTok issues a new one
-  │       │            each refresh; always persist it), expiration_time = bridge created_at + expires_in
-  │       └─ Returns the new plain access_token string
-  └─ else: return the current decrypted access_token
+  ├─ Not due → return the current decrypted access_token. Not due means: no refresh_token,
+  │   or a failed refresh less than TOKEN_REFRESH_BACKOFF (15 min) ago, or expiry further than $refreshAhead.
+  │   A failure while the token still worked does not block a retry once the token has expired.
+  ├─ Lock held by another request (option row wpsr_tiktok_token_refresh_lock_{md5(open_id)}) → current token,
+  │   or FALSE when that token has expired (the caller must not call TikTok then)
+  ├─ Under the lock: read the source again past the option cache; if another request refreshed, use its token
+  ├─ refreshAccessToken($refreshToken, $openId)
+  │   ├─ RemoteAuth::refreshAuth('tiktok', 'feed', $refreshToken)   // bridge does the grant
+  │   ├─ WP_Error → store error_message/error_code on the source
+  │   ├─ Success → encrypted access_token, ROTATED refresh_token (TikTok issues a new one
+  │   │            each refresh; always persist it), expiration_time = bridge created_at + expires_in,
+  │   │            token_refresh_failed_at = 0
+  │   └─ Returns the new plain access_token string
+  ├─ Failure → store token_refresh_failed_at = time() and return the current token
+  └─ Returns a STRING (FALSE only in the expired + lock-held case above), and releases the lock
 ```
+
+**Render path:** `getAccountFeed()` reads the cache first and calls `maybeRefreshToken()` only on a cache miss. A render with a cached feed never calls the bridge, at any token age. Do not move the token call above the cache read.
 
 **Refresh token expiry:** Refresh tokens last ~1 year. When a refresh fails (e.g. the refresh token expired), `refreshAccessToken()` stores the bridge's `error_message`/`error_code` on the source and `maybeRefreshToken()` falls back to the current token; the account must be reconnected manually.
 
@@ -119,18 +132,18 @@ Modeled on `TiktokFeed::getAccountFeed()`. There is no `getAccountById()`: read 
 $sources = Arr::get(get_option('wpsr_tiktok_connected_sources_config', []), 'sources', []);
 $account = Arr::get($sources, $openId, []);
 
-// maybeRefreshToken() takes ['access_token' => …, 'open_id' => …] and returns the
-// plain (decrypted) access token STRING, refreshed via RemoteAuth when it is about to expire.
-// It returns an ['error_message' => …] ARRAY when no refresh token is stored or the refresh fails.
-$tokenResult = $this->maybeRefreshToken([
+// Read the cache first. Call maybeRefreshToken() only when you must call TikTok.
+// It takes ['access_token' => …, 'open_id' => …] and returns the plain (decrypted) access token STRING.
+// It returns FALSE when the token has expired and another request is renewing it. Then do not call
+// TikTok: its 401 for an expired token reads as a revoked app and emails the owner about data deletion.
+$accessToken = $this->maybeRefreshToken([
     'access_token' => Arr::get($account, 'access_token'),   // encrypted or plain; both are handled
     'open_id'      => $openId,
 ]);
 
-if (is_array($tokenResult)) {
-    return ['error_message' => Arr::get($tokenResult, 'error_message')];
+if (false === $accessToken) {
+    return ['error' => ['error_message' => __('…', 'custom-feed-for-tiktok'), 'error_code' => 'token_refresh_pending']];
 }
-$accessToken = $tokenResult;
 
 // Step 2: Make the request (makeRequest() adds the Bearer header and JSON-encodes the body)
 $fetchUrl = $this->remoteFetchUrl . 'video/list/?fields=id,title,video_description,duration,cover_image_url,embed_link,create_time';

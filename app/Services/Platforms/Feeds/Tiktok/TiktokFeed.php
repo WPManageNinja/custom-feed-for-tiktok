@@ -27,6 +27,17 @@ class TiktokFeed extends BaseFeed
      */
     const AUTH_APP_VERSION = 2;
 
+    /** The hourly update refreshes a token this long before it expires. Longer than one hour, so one run falls inside it. */
+    const TOKEN_REFRESH_AHEAD = 2 * HOUR_IN_SECONDS;
+
+    /** A request that must call TikTok refreshes the token itself only this close to expiry. */
+    const TOKEN_REFRESH_BUFFER = 5 * MINUTE_IN_SECONDS;
+
+    const TOKEN_REFRESH_BACKOFF = 15 * MINUTE_IN_SECONDS;
+
+    /** Longer than the 30 s bridge timeout, so only a lock left by a request that died is taken over. */
+    const TOKEN_REFRESH_LOCK_TTL = MINUTE_IN_SECONDS;
+
     public $platform = 'tiktok';
     protected $authProvider = 'tiktok';
     protected $authFlow = 'feed';
@@ -255,48 +266,157 @@ class TiktokFeed extends BaseFeed
         ];
     }
 
-    public function maybeRefreshToken($account)
+    /**
+     * Returns the access token to call TikTok with, refreshed first if it expires within $refreshAhead seconds.
+     * No refresh during the back-off after a failure, or while another request holds the refresh lock.
+     *
+     * @return string|false False when the token has expired and another request is renewing it. Do not call TikTok then.
+     */
+    public function maybeRefreshToken($account, $refreshAhead = self::TOKEN_REFRESH_BUFFER)
     {
         $accessToken = Arr::get($account, 'access_token');
         $userId = Arr::get($account, 'open_id');
-        $configs = get_option('wpsr_tiktok_connected_sources_config', []);
-        $sourceList = Arr::get($configs, 'sources', []);
+        $sourceList = $this->getConnectedSourceList();
 
-        if (!array_key_exists($userId, $sourceList)) {
+        if (empty($userId) || !array_key_exists($userId, $sourceList)) {
             return $this->protector->decrypt($accessToken) ?: $accessToken;
         }
 
         $existingData = $sourceList[$userId];
+        $currentToken = $this->resolveAccessToken($existingData, $accessToken);
 
-        // The stored token wins: a caller can hold a copy read before a refresh replaced it.
-        $storedToken  = Arr::get($existingData, 'access_token', '');
-        $currentToken = $storedToken
-            ? ($this->protector->decrypt($storedToken) ?: $storedToken)
-            : ($this->protector->decrypt($accessToken) ?: $accessToken);
+        if (!$this->isTokenRefreshDue($existingData, $refreshAhead)) {
+            return $currentToken;
+        }
 
-        // Check if we should refresh the token
-        if ($this->shouldRefreshToken($existingData)) {
-            $refreshToken = Arr::get($existingData, 'refresh_token', '');
-            if (empty($refreshToken)) {
-                return ['error_message' => 'No refresh token available'];
-            }
+        if (!$this->acquireRefreshLock($userId)) {
+            // TikTok answers an expired token with a 401 that core reads as a revoked app, and emails the owner.
+            return $this->hasTokenExpired($existingData) ? false : $currentToken;
+        }
 
-            $refreshResult = $this->refreshAccessToken($refreshToken, $userId);
-
-            // Handle refresh errors
-            if (is_array($refreshResult) && isset($refreshResult['error_message'])) {
+        try {
+            // Read again under the lock: a request that refreshed since the read above has rotated the refresh token.
+            $existingData = Arr::get($this->getFreshConnectedSourceList(), $userId, []);
+            $currentToken = $this->resolveAccessToken($existingData, $accessToken);
+            if (!$this->isTokenRefreshDue($existingData, $refreshAhead)) {
                 return $currentToken;
             }
 
-            // Return refreshed token if successful
-            if ($refreshResult && !is_array($refreshResult)) {
+            $refreshResult = $this->refreshAccessToken(Arr::get($existingData, 'refresh_token', ''), $userId);
+            if (is_string($refreshResult) && '' !== $refreshResult) {
                 return $refreshResult;
             }
 
-            return ['error_message' => 'Token refresh failed'];
+            $this->updateSourceList($userId, ['token_refresh_failed_at' => time()]);
+            return $currentToken;
+        } finally {
+            $this->releaseRefreshLock($userId);
+        }
+    }
+
+    /** The stored token wins: a caller can hold a copy read before a refresh replaced it. */
+    private function resolveAccessToken($account, $fallback)
+    {
+        $token = Arr::get($account, 'access_token', '');
+        if (empty($token)) {
+            $token = $fallback;
         }
 
-        return $currentToken;
+        $decrypted = $this->protector->decrypt($token);
+        return $decrypted ? $decrypted : $token;
+    }
+
+    private function isTokenRefreshDue($account, $refreshAhead)
+    {
+        if (empty($account) || empty(Arr::get($account, 'refresh_token'))) {
+            return false;
+        }
+
+        // A failure while the token still worked does not block a retry once it expired: TikTok's 401 reads as a revoked app.
+        $failedAt = (int) Arr::get($account, 'token_refresh_failed_at', 0);
+        $failedBeforeExpiry = $failedAt < (int) Arr::get($account, 'expiration_time', 0) && $this->hasTokenExpired($account);
+        if ($failedAt && $failedAt + self::TOKEN_REFRESH_BACKOFF > time() && !$failedBeforeExpiry) {
+            return false;
+        }
+
+        return $this->shouldRefreshToken($account, $refreshAhead);
+    }
+
+    private function hasTokenExpired($account)
+    {
+        $expirationTime = (int) Arr::get($account, 'expiration_time', 0);
+
+        return $expirationTime > 0 && $expirationTime <= time();
+    }
+
+    /** Skips this request's option cache, which can still hold tokens that another request replaced. */
+    private function getFreshConnectedSourceList()
+    {
+        wp_cache_delete('wpsr_tiktok_connected_sources_config', 'options');
+        wp_cache_delete('alloptions', 'options');
+        return $this->getConnectedSourceList();
+    }
+
+    private function refreshLockName($userId)
+    {
+        return 'wpsr_tiktok_token_refresh_lock_' . md5($userId);
+    }
+
+    /** One query each, so two requests cannot both take the lock. add_option() reads before it writes. */
+    private function acquireRefreshLock($userId)
+    {
+        global $wpdb;
+
+        $name = $this->refreshLockName($userId);
+        $now = time();
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Atomic lock, must skip the option cache
+        $inserted = $wpdb->query($wpdb->prepare(
+            "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')",
+            $name,
+            (string) $now
+        ));
+
+        if ($inserted) {
+            return true;
+        }
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Atomic lock, must skip the option cache
+        return (bool) $wpdb->query($wpdb->prepare(
+            "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND CAST(option_value AS UNSIGNED) < %d",
+            (string) $now,
+            $name,
+            $now - self::TOKEN_REFRESH_LOCK_TTL
+        ));
+    }
+
+    private function releaseRefreshLock($userId)
+    {
+        global $wpdb;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- The lock row never enters the option cache
+        $wpdb->delete($wpdb->options, ['option_name' => $this->refreshLockName($userId)]);
+    }
+
+    /** Refreshes tokens before they expire, so a visitor's render never waits on the bridge. */
+    public function doCronEvent()
+    {
+        $this->refreshTokensDueSoon();
+        parent::doCronEvent();
+    }
+
+    private function refreshTokensDueSoon()
+    {
+        foreach ($this->getConnectedSourceList() as $openId => $source) {
+            if (empty($openId) || empty($source['access_token'])) {
+                continue;
+            }
+
+            $this->maybeRefreshToken([
+                'access_token' => $source['access_token'],
+                'open_id'      => $openId,
+            ], self::TOKEN_REFRESH_AHEAD);
+        }
     }
 
     public function refreshAccessToken($refreshTokenReceived, $userId)
@@ -332,6 +452,7 @@ class TiktokFeed extends BaseFeed
                 'open_id'         => Arr::get($token, 'open_id', $userId),
                 'error_message'   => '', // Clear previous errors
                 'error_code'      => '',
+                'token_refresh_failed_at' => 0,
             ];
 
             $this->updateSourceList($userId, $updateData);
@@ -736,13 +857,6 @@ class TiktokFeed extends BaseFeed
     {
         $accessToken = $this->protector->decrypt($account['access_token']) ?: $account['access_token'];
         $accountId = Arr::get($account, 'open_id');
-
-        $tokenResult = $this->maybeRefreshToken([
-            'access_token' => $accessToken,
-            'open_id' => $accountId
-        ]);
-
-        $accessToken = $tokenResult;
         $feedType       = Arr::get($apiSettings, 'feed_type', 'user_feed');
 
         $totalFeed      = $this->resolveFeedLimit(Arr::get($apiSettings, 'feed_count'));
@@ -805,6 +919,20 @@ class TiktokFeed extends BaseFeed
                         "video_ids" => $video_ids
                     ],
                 ];
+            }
+
+            // Only after the cache read: a render that has a cached feed must not wait on a refresh.
+            $accessToken = $this->maybeRefreshToken([
+                'access_token' => $accessToken,
+                'open_id' => $accountId
+            ]);
+
+            if (false === $accessToken) {
+                $pendingError = [
+                    'error_message' => __('The TikTok access token is being renewed. Reload the page in a moment.', 'custom-feed-for-tiktok'),
+                    'error_code'    => 'token_refresh_pending',
+                ];
+                return ['error' => $pendingError];
             }
 
             $account_data = $this->makeRequest($fetchUrl, $accessToken, $body_args);
@@ -1042,6 +1170,10 @@ class TiktokFeed extends BaseFeed
                 'access_token' => $accessToken,
                 'open_id' => $accountId
             ]);
+
+            if (false === $tokenResult) {
+                return [];
+            }
 
             $accessToken = $tokenResult;
         }
@@ -1324,12 +1456,10 @@ class TiktokFeed extends BaseFeed
         $this->platfromData->sendScheduleEmailReport();
     }
 
-    private function shouldRefreshToken($account)
+    private function shouldRefreshToken($account, $refreshAhead = self::TOKEN_REFRESH_BUFFER)
     {
-        $expirationTime = Arr::get($account, 'expiration_time', 0);
-        $current_time = current_time('timestamp', true);
-        $refreshBuffer = 300; // 5 minutes before expiry
+        $expirationTime = (int) Arr::get($account, 'expiration_time', 0);
 
-        return ($expirationTime - $refreshBuffer) < $current_time;
+        return ($expirationTime - $refreshAhead) < time();
     }
 }
