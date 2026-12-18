@@ -442,7 +442,7 @@ class TiktokFeed extends BaseFeed
                 'error_message' => $token->get_error_message(),
                 'error_code'    => $token->get_error_code(),
             ];
-            // A token that still works gives the admin nothing to fix: the next update tries again.
+            // While the token still works, the feed is fine and the next update tries again, so show the admin no error yet.
             if ($this->hasTokenExpired(Arr::get($this->getConnectedSourceList(), $userId, []))) {
                 $this->updateRefreshedSource($userId, $refreshTokenReceived, $errorData);
             }

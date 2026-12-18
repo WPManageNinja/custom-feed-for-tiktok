@@ -77,10 +77,11 @@ $account = $allSources['sources'][$openId] ?? [];
 $accessToken = DataProtector::decrypt($account['access_token']);
 ```
 
-**Writing credentials:** Always use `DataProtector::encrypt()` for `access_token`:
+**Writing credentials:** Always use `DataProtector::encrypt()` for `access_token`, and read the list again just before the save (see "Saving the account list" below):
 ```php
-$account['access_token'] = DataProtector::encrypt($newToken);
-update_option('wpsr_tiktok_connected_sources_config', $allSources, 'no');
+$sources = $this->getFreshConnectedSourceList();
+$sources[$openId]['access_token'] = $this->protector->encrypt($newToken);
+update_option('wpsr_tiktok_connected_sources_config', ['sources' => $sources]);
 ```
 
 **Known issue — refresh_token unencrypted:** `refresh_token` is stored plaintext. The fix is to wrap it with `DataProtector::encrypt()` on save and `DataProtector::decrypt()` on read. Until fixed, never log or expose `refresh_token` values.
