@@ -119,7 +119,7 @@ A TikTok API call → TiktokFeed::maybeRefreshToken($account, $refreshAhead = TO
   └─ Returns a STRING (FALSE only in the expired + lock-held case above), and releases the lock
 ```
 
-**Render path:** `getAccountFeed()` reads the cache first and calls `maybeRefreshToken()` only on a cache miss. A render with a cached feed never calls the bridge, at any token age. Do not move the token call above the cache read.
+**Render path:** `getAccountFeed()` and `getHeaderDetails()` each read their own cache first and call `maybeRefreshToken()` only on a cache miss. Each one needs its own call: a cached feed skips the refresh, and the header can still be missing. A render with a cached feed and a cached header never calls the bridge, at any token age. Do not move a token call above a cache read.
 
 **Refresh token expiry:** Refresh tokens last ~1 year. When a refresh fails (e.g. the refresh token expired), `refreshAccessToken()` stores the bridge's `error_message`/`error_code` on the source and `maybeRefreshToken()` falls back to the current token; the account must be reconnected manually.
 

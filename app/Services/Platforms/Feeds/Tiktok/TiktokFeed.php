@@ -1161,23 +1161,6 @@ class TiktokFeed extends BaseFeed
     public function getHeaderDetails($account, $cacheFetch = false, $accessToken = '')
     {
         $accountId = Arr::get($account, 'open_id');
-
-        if($cacheFetch & empty($accessToken)){
-            $accessToken = $this->protector->decrypt($account['access_token']) ?: $account['access_token'];
-
-            // Try to refresh token if needed
-            $tokenResult = $this->maybeRefreshToken([
-                'access_token' => $accessToken,
-                'open_id' => $accountId
-            ]);
-
-            if (false === $tokenResult) {
-                return [];
-            }
-
-            $accessToken = $tokenResult;
-        }
-
         $accountCacheName = 'user_account_header_'.$accountId;
 
         $accountData = [];
@@ -1186,6 +1169,16 @@ class TiktokFeed extends BaseFeed
         }
 
         if(empty($accountData) || $cacheFetch) {
+            // A cached feed skips its own refresh, so the caller's token can be expired here.
+            $accessToken = $this->maybeRefreshToken([
+                'access_token' => $accessToken ? $accessToken : $account['access_token'],
+                'open_id'      => $accountId,
+            ]);
+
+            if (false === $accessToken) {
+                return [];
+            }
+
             $fetchUrl = $this->remoteFetchUrl . 'user/info/?fields=open_id,union_id,avatar_url,profile_deep_link,display_name,bio_description,is_verified,follower_count,following_count,likes_count,video_count';
             $args = array(
                 'headers' => [
