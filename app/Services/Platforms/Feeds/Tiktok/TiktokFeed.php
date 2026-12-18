@@ -55,6 +55,9 @@ class TiktokFeed extends BaseFeed
     
     protected $errorManager;
 
+    /** @var array<string, bool> Accounts whose refresh failed in this request. One request waits on the bridge once per account. */
+    private $failedRefreshes = [];
+
     public function __construct()
     {
         parent::__construct($this->platform);
@@ -268,7 +271,7 @@ class TiktokFeed extends BaseFeed
 
     /**
      * Returns the access token to call TikTok with, refreshed first if it expires within $refreshAhead seconds.
-     * No refresh during the back-off after a failure, or while another request holds the refresh lock.
+     * No refresh while another request holds the refresh lock, or during the back-off after a failure if the token still works.
      *
      * @return string|false False when the token has expired and another request is renewing it. Do not call TikTok then.
      */
@@ -285,7 +288,7 @@ class TiktokFeed extends BaseFeed
         $existingData = $sourceList[$userId];
         $currentToken = $this->resolveAccessToken($existingData, $accessToken);
 
-        if (!$this->isTokenRefreshDue($existingData, $refreshAhead)) {
+        if (isset($this->failedRefreshes[$userId]) || !$this->isTokenRefreshDue($existingData, $refreshAhead)) {
             return $currentToken;
         }
 
@@ -307,6 +310,7 @@ class TiktokFeed extends BaseFeed
                 return $refreshResult;
             }
 
+            $this->failedRefreshes[$userId] = true;
             $this->updateSourceList($userId, ['token_refresh_failed_at' => time()]);
             return $currentToken;
         } finally {
@@ -332,10 +336,9 @@ class TiktokFeed extends BaseFeed
             return false;
         }
 
-        // A failure while the token still worked does not block a retry once it expired: TikTok's 401 reads as a revoked app.
+        // No back-off once the token has expired: TikTok refuses it, and core reads that 401 as a revoked app.
         $failedAt = (int) Arr::get($account, 'token_refresh_failed_at', 0);
-        $failedBeforeExpiry = $failedAt < (int) Arr::get($account, 'expiration_time', 0) && $this->hasTokenExpired($account);
-        if ($failedAt && $failedAt + self::TOKEN_REFRESH_BACKOFF > time() && !$failedBeforeExpiry) {
+        if ($failedAt && $failedAt + self::TOKEN_REFRESH_BACKOFF > time() && !$this->hasTokenExpired($account)) {
             return false;
         }
 

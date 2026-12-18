@@ -104,7 +104,8 @@ A TikTok API call → TiktokFeed::maybeRefreshToken($account, $refreshAhead = TO
   ├─ The stored token wins over the caller's copy (it may predate a refresh)
   ├─ Not due → return the current decrypted access_token. Not due means: no refresh_token,
   │   or a failed refresh less than TOKEN_REFRESH_BACKOFF (15 min) ago, or expiry further than $refreshAhead.
-  │   A failure while the token still worked does not block a retry once the token has expired.
+  │   The back-off applies only while the token still works. An expired token is due again in the next request,
+  │   but one request tries a failed refresh only once per account ($failedRefreshes).
   ├─ Lock held by another request (option row wpsr_tiktok_token_refresh_lock_{md5(open_id)}) → current token,
   │   or FALSE when that token has expired (the caller must not call TikTok then)
   ├─ Under the lock: read the source again past the option cache; if another request refreshed, use its token
