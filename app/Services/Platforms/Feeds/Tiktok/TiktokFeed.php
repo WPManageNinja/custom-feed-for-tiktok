@@ -55,7 +55,7 @@ class TiktokFeed extends BaseFeed
     
     protected $errorManager;
 
-    /** @var array<string, bool> Accounts whose refresh failed in this request. One request waits on the bridge once per account. */
+    /** @var array<string, bool> Accounts whose refresh failed. The feed and the header of one template then wait on the bridge once. */
     private $failedRefreshes = [];
 
     public function __construct()
@@ -211,7 +211,7 @@ class TiktokFeed extends BaseFeed
             'encryption_error'     => false,
         ];
 
-        $sourceList = $this->getConnectedSourceList();
+        $sourceList = $this->getFreshConnectedSourceList();
         $sourceList[$open_id] = $data;
         $accountArgs = [
             'user_id' => $open_id,
@@ -305,13 +305,14 @@ class TiktokFeed extends BaseFeed
                 return $currentToken;
             }
 
-            $refreshResult = $this->refreshAccessToken(Arr::get($existingData, 'refresh_token', ''), $userId);
+            $refreshToken = Arr::get($existingData, 'refresh_token', '');
+            $refreshResult = $this->refreshAccessToken($refreshToken, $userId);
             if (is_string($refreshResult) && '' !== $refreshResult) {
                 return $refreshResult;
             }
 
             $this->failedRefreshes[$userId] = true;
-            $this->updateSourceList($userId, ['token_refresh_failed_at' => time()]);
+            $this->updateRefreshedSource($userId, $refreshToken, ['token_refresh_failed_at' => time()]);
             return $currentToken;
         } finally {
             $this->releaseRefreshLock($userId);
@@ -352,7 +353,10 @@ class TiktokFeed extends BaseFeed
         return $expirationTime > 0 && $expirationTime <= time();
     }
 
-    /** Skips this request's option cache, which can still hold tokens that another request replaced. */
+    /**
+     * Skips this request's option cache, which can still hold tokens that another request replaced.
+     * Every save writes the whole list, so read it with this first, or the save puts the replaced tokens back.
+     */
     private function getFreshConnectedSourceList()
     {
         wp_cache_delete('wpsr_tiktok_connected_sources_config', 'options');
@@ -438,7 +442,10 @@ class TiktokFeed extends BaseFeed
                 'error_message' => $token->get_error_message(),
                 'error_code'    => $token->get_error_code(),
             ];
-            $this->updateSourceList($userId, $errorData);
+            // A token that still works gives the admin nothing to fix: the next update tries again.
+            if ($this->hasTokenExpired(Arr::get($this->getConnectedSourceList(), $userId, []))) {
+                $this->updateRefreshedSource($userId, $refreshTokenReceived, $errorData);
+            }
             return $errorData;
         }
 
@@ -458,19 +465,22 @@ class TiktokFeed extends BaseFeed
                 'token_refresh_failed_at' => 0,
             ];
 
-            $this->updateSourceList($userId, $updateData);
+            $this->updateRefreshedSource($userId, $refreshTokenReceived, $updateData);
             return $token['access_token'];
         }
 
         return ['error_message' => 'Invalid refresh response'];
     }
 
-    private function updateSourceList($userId, $data)
+    /** Writes nothing when the account was reconnected or disconnected during the bridge call. */
+    private function updateRefreshedSource($userId, $sentRefreshToken, $data)
     {
-        $sourceList = $this->getConnectedSourceList();
-        $existingData = $sourceList[$userId] ?? [];
-        $mergedData = array_merge($existingData, $data);
-        $sourceList[$userId] = $mergedData;
+        $sourceList = $this->getFreshConnectedSourceList();
+        if (!isset($sourceList[$userId]) || Arr::get($sourceList[$userId], 'refresh_token') !== $sentRefreshToken) {
+            return;
+        }
+
+        $sourceList[$userId] = array_merge($sourceList[$userId], $data);
         update_option('wpsr_tiktok_connected_sources_config', ['sources' => $sourceList]);
     }
 
@@ -498,6 +508,7 @@ class TiktokFeed extends BaseFeed
         $this->errorManager->removeErrors('platform_data_deleted');
 
         $this->platfromData->deleteDataByUser($sources[$userId]);
+        $sources = $this->getFreshConnectedSourceList();
         unset($sources[$userId]);
         update_option('wpsr_tiktok_connected_sources_config', array('sources' => $sources));
 
@@ -1018,7 +1029,7 @@ class TiktokFeed extends BaseFeed
                     $errorMessage = Arr::get($connectedSources, $accountId.'.error_message', '');
 
                     if(!empty($errorMessage)){
-                        $this->updateConnectedSourcesStatus($connectedSources, $accountId);
+                        $this->updateConnectedSourcesStatus($this->getFreshConnectedSourceList(), $accountId);
                     }
                 }
                 $feeds = Arr::get($account_feeds, 'data', []);
@@ -1223,8 +1234,7 @@ class TiktokFeed extends BaseFeed
                 }
 
                 $accountData = $header;
-                $connectedSources = $this->getConnectedSourceList();
-                $this->updateConnectedSourcesStatus($connectedSources, $accountId);
+                $this->updateConnectedSourcesStatus($this->getFreshConnectedSourceList(), $accountId);
                 $this->cacheHandler->createCache($accountCacheName, $accountData);
                 $this->storedNewData = true;
             }
@@ -1375,7 +1385,7 @@ class TiktokFeed extends BaseFeed
         }
 
         // Read the sources now, never an earlier copy: that copy can hold tokens a refresh already replaced.
-        $connectedSources = $this->getConnectedSourceList();
+        $connectedSources = $this->getFreshConnectedSourceList();
         if (empty($sourceId) || !isset($connectedSources[$sourceId])) {
             return;
         }

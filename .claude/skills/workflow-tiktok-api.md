@@ -105,13 +105,13 @@ A TikTok API call → TiktokFeed::maybeRefreshToken($account, $refreshAhead = TO
   ├─ Not due → return the current decrypted access_token. Not due means: no refresh_token,
   │   or a failed refresh less than TOKEN_REFRESH_BACKOFF (15 min) ago, or expiry further than $refreshAhead.
   │   The back-off applies only while the token still works. An expired token is due again in the next request,
-  │   but one request tries a failed refresh only once per account ($failedRefreshes).
+  │   but one TiktokFeed object tries a failed refresh only once per account ($failedRefreshes).
   ├─ Lock held by another request (option row wpsr_tiktok_token_refresh_lock_{md5(open_id)}) → current token,
   │   or FALSE when that token has expired (the caller must not call TikTok then)
   ├─ Under the lock: read the source again past the option cache; if another request refreshed, use its token
   ├─ refreshAccessToken($refreshToken, $openId)
   │   ├─ RemoteAuth::refreshAuth('tiktok', 'feed', $refreshToken)   // bridge does the grant
-  │   ├─ WP_Error → store error_message/error_code on the source
+  │   ├─ WP_Error → store error_message/error_code on the source, only when the token has expired
   │   ├─ Success → encrypted access_token, ROTATED refresh_token (TikTok issues a new one
   │   │            each refresh; always persist it), expiration_time = bridge created_at + expires_in,
   │   │            token_refresh_failed_at = 0
@@ -120,9 +120,11 @@ A TikTok API call → TiktokFeed::maybeRefreshToken($account, $refreshAhead = TO
   └─ Returns a STRING (FALSE only in the expired + lock-held case above), and releases the lock
 ```
 
+**Saving the account list:** every save writes the whole `wpsr_tiktok_connected_sources_config` option. Read the list with `getFreshConnectedSourceList()` just before the save. An older copy puts back a refresh token that TikTok has already replaced, and the owner must reconnect. The result of a refresh goes through `updateRefreshedSource()`, which writes nothing when the account was reconnected or disconnected during the bridge call.
+
 **Render path:** `getAccountFeed()` and `getHeaderDetails()` each read their own cache first and call `maybeRefreshToken()` only on a cache miss. Each one needs its own call: a cached feed skips the refresh, and the header can still be missing. A render with a cached feed and a cached header never calls the bridge, at any token age. Do not move a token call above a cache read.
 
-**Refresh token expiry:** Refresh tokens last ~1 year. When a refresh fails (e.g. the refresh token expired), `refreshAccessToken()` stores the bridge's `error_message`/`error_code` on the source and `maybeRefreshToken()` falls back to the current token; the account must be reconnected manually.
+**Refresh token expiry:** Refresh tokens last ~1 year. When a refresh fails (e.g. the refresh token expired), `refreshAccessToken()` stores the bridge's `error_message`/`error_code` on the source once the access token has expired, and `maybeRefreshToken()` falls back to the current token; the account must be reconnected manually.
 
 ## API Call Pattern
 
