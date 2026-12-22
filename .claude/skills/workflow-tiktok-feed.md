@@ -41,10 +41,10 @@ apply_filters('wpsocialreviews/get_template_meta', $meta, $postId)
       │   └─ getMultipleFeeds($apiSettings)
       │       └─ For each selected account:
       │           └─ getAccountFeed($account, $apiSettings, $cache)
-      │               ├─ maybeRefreshToken($account)
       │               ├─ CacheHandler::getCache('tiktok', $openId, $cacheKey)
-      │               │   ├─ HIT + valid → return cached
-      │               │   └─ MISS/expired → fetch from API
+      │               │   ├─ HIT → return cached (also when expired: the hourly cron refetches it)
+      │               │   └─ MISS → fetch from API
+      │               ├─ maybeRefreshToken($account)   [only on a MISS; the hourly cron refreshes ahead]
       │               ├─ callVideoListApi($accessToken, $fields, $body)  [paginated]
       │               ├─ getAccountDetails($account, $accessToken)
       │               ├─ formatData($rawVideos)
