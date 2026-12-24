@@ -231,16 +231,33 @@ class TiktokTemplateHandler
     }
 
     /**
-     * Whether a feed needs the public script: Load More, the popup, or the image resizer,
+     * Whether a feed prints its Load More button: only when it has more posts than its first page shows.
+     *
+     * @param array $feeds
+     * @param array $pagination_settings
+     * @param string $layout_type
+     * @return bool
+     **/
+    public static function hasLoadMoreButton($feeds, $pagination_settings, $layout_type)
+    {
+        return Arr::get($pagination_settings, 'pagination_type') === 'load_more'
+            && $layout_type !== 'carousel'
+            && is_array($feeds)
+            && count($feeds) > (int) Arr::get($pagination_settings, 'paginate');
+    }
+
+    /**
+     * Whether a feed needs the public script: the Load More button, the popup, or the image resizer,
      * which reads the params printed with it. Masonry and carousel load it through their layout hooks.
      *
      * @param array $feed_settings
      * @param bool $needs_resizer
+     * @param bool $has_load_more_button
      * @return bool
      **/
-    public static function needsPublicScript($feed_settings, $needs_resizer)
+    public static function needsPublicScript($feed_settings, $needs_resizer, $has_load_more_button)
     {
-        if ($needs_resizer || Arr::get($feed_settings, 'pagination_settings.pagination_type') != 'none') {
+        if ($needs_resizer || $has_load_more_button) {
             return true;
         }
 
