@@ -88,7 +88,8 @@ class ShortcodeHandler
             wp_enqueue_script('wpsr-image-resizer');
         }
 
-        if (TiktokTemplateHandler::needsPublicScript($settings['feed_settings'], $needsResizer)) {
+        $hasLoadMoreButton = TiktokTemplateHandler::hasLoadMoreButton($settings['feeds'], $pagination_settings, $settings['layout_type']);
+        if (TiktokTemplateHandler::needsPublicScript($settings['feed_settings'], $needsResizer, $hasLoadMoreButton)) {
             $shortcodeHandler->enqueueScripts();
         }
         do_action('wpsocialreviews/load_template_assets', $templateId); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
@@ -131,12 +132,11 @@ class ShortcodeHandler
 
         $html .= $this->loadView('public/feeds-templates/tiktok/footer', array(
             'templateId'      => $templateId,
-            'feeds'           => $settings['feeds'],
             'feed_settings'   => $settings['feed_settings'],
             'layout_type'     => $settings['layout_type'],
             'column_gaps'     => $settings['column_gaps'],
             'paginate'        => $pagination_settings['paginate'],
-            'pagination_type' => $pagination_settings['pagination_type'],
+            'has_load_more_button' => $hasLoadMoreButton,
             'header'        => $settings['header']['data']['user'] ?? '',
             'total'           => $pagination_settings['total'],
         ));
